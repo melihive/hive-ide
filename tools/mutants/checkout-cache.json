@@ -1,0 +1,228 @@
+{
+ "gate": "tests/test_checkout_cache.py",
+ "note": "Mutants for the per-workspace checkout cache (plan hive-ide-pkg volume 05 Phase 86, released in 3.1.0). Each entry replaces `old` with `new` exactly once and expects the gate to turn RED; a survivor means the gate does not observe that behaviour.",
+ "retired": [
+  {
+   "name": "directories-are-not-deduplicated",
+   "reason": "The first copy of a directory publishes and the rest are no longer due - the due check subsumes what the dedupe used to guarantee. The dedupe stays because it keeps the list small and normalised, but it is a cost reduction now, not a correctness guarantee, and no test can observe its absence."
+  }
+ ],
+ "mutants": [
+  {
+   "name": "miss-falls-through-to-the-record",
+   "file": "hive_ide/sidebar_plugins.py",
+   "old": "            if observed is None:\n                return None",
+   "new": "            if observed is None:\n                pass"
+  },
+  {
+   "name": "recreated-path-keeps-a-stale-missing",
+   "file": "hive_ide/sidebar_plugins.py",
+   "old": "            if observed.state == \"missing\":",
+   "new": "            if observed.state == \"missing\" and False:"
+  },
+  {
+   "name": "an-absent-directory-is-not-missing",
+   "file": "hive_ide/sidebar_plugins.py",
+   "old": "            if not Path(str(working_dir)).expanduser().is_dir():\n                return \"missing\"",
+   "new": "            if False:\n                return \"missing\""
+  },
+  {
+   "name": "the-provider-probes-again",
+   "file": "hive_ide/sidebar_plugins.py",
+   "old": "            observed = (\n                self._reader.fresh(state_home, workspace_key, working_dir)\n                if workspace_key\n                else None\n            )",
+   "new": "            from .git_status import inspect_linked_checkout as _probe\n            _status = _probe(working_dir)\n            observed = CheckoutObservation(\n                state=_status.state if _status else None, at=__import__(\"time\").time()\n            )"
+  },
+  {
+   "name": "observations-never-expire",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if age > cls.MAX_DRAW_SECONDS:\n            return None",
+   "new": "        if False:\n            return None"
+  },
+  {
+   "name": "a-future-timestamp-is-trusted",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            if observed_at > moment + cls.FUTURE_SKEW_SECONDS:\n                continue",
+   "new": "            if False:\n                continue"
+  },
+  {
+   "name": "an-unknown-version-is-read-anyway",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if not isinstance(document, dict) or document.get(\"version\") != cls.VERSION:\n            return {}",
+   "new": "        if not isinstance(document, dict):\n            return {}"
+  },
+  {
+   "name": "a-malformed-entry-is-kept",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            if state is not None and not isinstance(state, str):\n                continue",
+   "new": "            if False:\n                continue"
+  },
+  {
+   "name": "publish-overwrites-instead-of-merging",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        merged = dict(cls.read(state_home, workspace_key))",
+   "new": "        merged = {}"
+  },
+  {
+   "name": "publish-lets-an-older-observation-win",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            if known is None or fresh.at >= known.at:",
+   "new": "            if True:"
+  },
+  {
+   "name": "the-file-is-unbounded",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if len(merged) > cls.MAX_ENTRIES:",
+   "new": "        if False:"
+  },
+  {
+   "name": "a-pass-is-unbounded",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        for _ in range(self.MAX_PROBES_PER_PASS):",
+   "new": "        for _ in range(10_000):"
+  },
+  {
+   "name": "a-fresh-observation-is-probed-again",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "                if self._is_due(known, directory, moment, tried)",
+   "new": "                if True"
+  },
+  {
+   "name": "a-raising-probe-escapes-the-pass",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            except Exception:  # noqa: BLE001 — a refresh pass never raises into a frame\n                continue",
+   "new": "            except ValueError:\n                continue"
+  },
+  {
+   "name": "the-reader-never-notices-a-publish",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if self._stamps.get(location) != stamp:",
+   "new": "        if location not in self._stamps:"
+  },
+  {
+   "name": "start-runs-the-pass-on-the-callers-thread",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        thread.start()\n        self._thread = thread",
+   "new": "        self.run_once()\n        thread.start()\n        self._thread = thread"
+  },
+  {
+   "name": "key-raises-on-an-unresolvable-path",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        text = str(working_dir)\n        try:\n            return str(Path(text).expanduser())\n        except (RuntimeError, OSError, ValueError):\n            return text",
+   "new": "        return str(Path(str(working_dir)).expanduser())"
+  },
+  {
+   "name": "publish-only-at-the-end-of-the-pass",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            CheckoutCache.publish(self.state_home, self.workspace_key, {key: fresh})\n        return observed",
+   "new": "            pass\n        if observed:\n            CheckoutCache.publish(self.state_home, self.workspace_key, observed)\n        return observed"
+  },
+  {
+   "name": "a-failed-probe-is-not-recorded-as-a-look",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            self._attempted[key] = time.monotonic()",
+   "new": "            pass"
+  },
+  {
+   "name": "a-nan-timestamp-is-trusted",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            if not math.isfinite(observed_at):\n                continue",
+   "new": "            if False:\n                continue"
+  },
+  {
+   "name": "an-overflowing-timestamp-breaks-the-read",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            try:\n                # A JSON integer can be arbitrarily large, and `float()` raises\n                # OverflowError on one that cannot be represented — from ANY row,\n                # which would otherwise lose the whole file (or the whole paint).\n                observed_at = float(at)\n            except (OverflowError, ValueError):\n                continue",
+   "new": "            observed_at = float(at)"
+  },
+  {
+   "name": "a-configuration-without-the-slot-still-queues-rows",
+   "file": "hive_ide/sidebar.py",
+   "old": "        if not as_state and not (as_slot and entry_rows >= 2):\n            return []",
+   "new": "        if False:\n            return []"
+  },
+  {
+   "name": "the-loop-queues-every-row-not-the-viewport",
+   "file": "hive_ide/sidebar.py",
+   "old": "                        sidebar_settings, visible_sessions, entry_rows",
+   "new": "                        sidebar_settings, sessions, entry_rows"
+  },
+  {
+   "name": "refresh-waits-for-the-display-cutoff",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        return moment - found.at >= self.REFRESH_AFTER_SECONDS",
+   "new": "        return moment - found.at >= CheckoutCache.MAX_DRAW_SECONDS"
+  },
+  {
+   "name": "the-draw-horizon-collapses-back-onto-the-cadence",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "    MAX_DRAW_SECONDS = 60.0",
+   "new": "    MAX_DRAW_SECONDS = 5.0"
+  },
+  {
+   "name": "the-horizon-is-widened-past-what-anyone-chose",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "    MAX_DRAW_SECONDS = 60.0",
+   "new": "    MAX_DRAW_SECONDS = 600.0"
+  },
+  {
+   "name": "cache-seconds-advertises-the-draw-horizon",
+   "file": "hive_ide/sidebar_plugins.py",
+   "old": "    cache_seconds = CheckoutRefresher.REFRESH_AFTER_SECONDS",
+   "new": "    cache_seconds = 60.0"
+  },
+  {
+   "name": "an-attempt-does-not-bound-a-failed-publish",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        attempted = self._attempted.get(key)\n        if (\n            attempted is not None\n            and time.monotonic() - attempted < self.REFRESH_AFTER_SECONDS\n        ):\n            return False",
+   "new": "        attempted = self._attempted.get(key)\n        if False:\n            return False"
+  },
+  {
+   "name": "a-negative-age-is-accepted-at-lookup",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if age < -cls.FUTURE_SKEW_SECONDS:\n            return None",
+   "new": "        if False:\n            return None"
+  },
+  {
+   "name": "the-pass-snapshots-its-targets",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            with self._guard:\n                directories = self._directories\n            if not directories:\n                break",
+   "new": "            if not hasattr(self, \"_snapshot_once\"):\n                with self._guard:\n                    self._snapshot_once = self._directories\n            directories = self._snapshot_once\n            if not directories:\n                break"
+  },
+  {
+   "name": "density-is-ignored-when-choosing-targets",
+   "file": "hive_ide/sidebar.py",
+   "old": "        if not as_state and not (as_slot and entry_rows >= 2):\n            return []",
+   "new": "        if not as_state and not as_slot:\n            return []"
+  },
+  {
+   "name": "the-thread-is-stored-before-it-starts",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        thread.start()\n        self._thread = thread",
+   "new": "        self._thread = thread\n        thread.start()"
+  },
+  {
+   "name": "stop-raises-out-of-the-cleanup-path",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        try:\n            thread.join(timeout=timeout)\n        except RuntimeError:",
+   "new": "        try:\n            thread.join(timeout=timeout)\n        except ValueError:"
+  },
+  {
+   "name": "the-cooldown-reads-the-wall-clock",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            and time.monotonic() - attempted < self.REFRESH_AFTER_SECONDS",
+   "new": "            and moment - attempted < self.REFRESH_AFTER_SECONDS"
+  },
+  {
+   "name": "a-directory-may-be-probed-twice-in-one-pass",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "        if tried is not None and key in tried:\n            return False",
+   "new": "        if False:\n            return False"
+  },
+  {
+   "name": "the-stamp-ignores-the-injected-clock",
+   "file": "hive_ide/checkout_cache.py",
+   "old": "            fresh = CheckoutObservation(\n                state=state, at=time.time() if now is None else now\n            )",
+   "new": "            fresh = CheckoutObservation(state=state, at=time.time())"
+  }
+ ]
+}
