@@ -27,6 +27,7 @@ other twelve.
       "mutants": [
         {"name": "kebab-case-claim", "file": "hive_ide/x.py",
          "old": "exact source text", "new": "the mutation",
+         "gate": "tests/test_x.py::one_test   (optional, overrides the set's)",
          "retired": "why this one no longer has anything to observe"}
       ]
     }
@@ -121,6 +122,10 @@ def main(argv: list[str]) -> int:
 
     for mutant in selected:
         name, relative = mutant["name"], mutant["file"]
+        # A mutant may name its OWN gate when the set's shared gate would not
+        # observe it: one `mutate-terminal` mutant per production line, each
+        # pinned to the single test that must go red for it.
+        mutant_gate = mutant.get("gate") or gate
         if mutant.get("retired"):
             retired.append(name)
             lines.append(f"retired  {name}: {mutant['retired']}")
@@ -137,7 +142,7 @@ def main(argv: list[str]) -> int:
             continue
         path.write_text(source.replace(mutant["old"], mutant["new"], 1), encoding="utf-8")
         try:
-            green = run_gate(gate)
+            green = run_gate(mutant_gate)
         finally:
             path.write_text(source, encoding="utf-8")
         if green:

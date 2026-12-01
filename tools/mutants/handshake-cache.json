@@ -1,0 +1,60 @@
+{
+  "gate": "tests/test_interpreter_handshake_cache.py tests/test_protocol.py",
+  "note": "the interpreter handshake and what may be cached about it",
+  "mutants": [
+    {
+      "name": "the cache is never read, so every caller spawns an interpreter",
+      "file": "hive_ide/source.py",
+      "old": "    cached = _HANDSHAKES.get(path)\n    if cached is not None:",
+      "new": "    cached = None\n    if cached is not None:"
+    },
+    {
+      "name": "the cache is never written",
+      "file": "hive_ide/source.py",
+      "old": "    _HANDSHAKES[path] = dict(document)\n",
+      "new": ""
+    },
+    {
+      "name": "callers share the cached dict",
+      "file": "hive_ide/source.py",
+      "old": "        return dict(cached)",
+      "new": "        return cached"
+    },
+    {
+      "name": "the stored handshake aliases the returned one",
+      "file": "hive_ide/source.py",
+      "old": "    _HANDSHAKES[path] = dict(document)",
+      "new": "    _HANDSHAKES[path] = document"
+    },
+    {
+      "name": "every interpreter shares one cache entry",
+      "file": "hive_ide/source.py",
+      "old": "    cached = _HANDSHAKES.get(path)",
+      "new": "    cached = _HANDSHAKES.get(\"any\")"
+    },
+    {
+      "name": "refresh does not drop the stale entry",
+      "file": "hive_ide/source.py",
+      "old": "    if refresh:\n        _HANDSHAKES.pop(path, None)\n",
+      "new": ""
+    },
+    {
+      "name": "install reads the version it just replaced",
+      "file": "hive_ide/environments.py",
+      "old": "inspect_interpreter(interpreter, refresh=True)",
+      "new": "inspect_interpreter(interpreter)"
+    },
+    {
+      "name": "a cache hit skips the executability check",
+      "file": "hive_ide/source.py",
+      "old": "    if not os.access(path, os.X_OK):\n        _HANDSHAKES.pop(path, None)\n        raise UsageError(f\"Selected interpreter is not executable: {path}\")\n    cached = _HANDSHAKES.get(path)",
+      "new": "    cached = _HANDSHAKES.get(path)"
+    },
+    {
+      "name": "a failed handshake is cached before it is validated",
+      "file": "hive_ide/source.py",
+      "old": "    try:\n        document = json.loads(result.stdout)",
+      "new": "    _HANDSHAKES[path] = {}\n    try:\n        document = json.loads(result.stdout)"
+    }
+  ]
+}

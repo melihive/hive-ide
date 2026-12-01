@@ -1,0 +1,270 @@
+{
+  "gate": "tests/test_launch_target.py tests/test_launch_gate.py tests/test_wake_prompt.py tests/test_conversation_holders.py tests/test_codex_session_launch.py tests/test_background_session_attach.py tests/test_conversation_guard.py tests/test_held_conversation_open.py",
+  "note": "which command a launch runs and what it may claim about it",
+  "retired": [
+    {
+      "name": "the-direct-chat-path-carries-the-one-shot-inputs-again",
+      "reason": "Retired 2026-11-24 - pinned a pop that no longer exists. Round 7 showed the pop was itself the P1: the reconcile inside the launch persists the record it is given, so stripping it erased a pending handoff and launch prompt for good. The caller now ASKS the selection for a command without them, which 'the foreground chat spends the one-shot inputs after all' pins instead."
+    },
+    {
+      "name": "the-fresh-branch-is-read-as-unknowable",
+      "reason": "drivers.py - pinned an arm that read a FRESH destination off two renderings differing. It SURVIVED because no driver can reach it: `resolve` varies with the reference only under the two strategies the rule already names. The branch and its `fresh` argument are gone; the surviving mutant is what showed the line was dead."
+    },
+    {
+      "name": "the-queued-command-is-released-against-the-record-again",
+      "reason": "frame.py - pinned the frozen destination as a launch-gate FLAG. A flag cannot be added at all: an older pinned gate's parser exits 2 on it after the shell has `exec`ed the gate, so the pane closes with no agent. 'the queued pane is not told its destination' pins the environment variable that replaced it."
+    },
+    {
+      "name": "the-direct-chat-path-keeps-the-prompt-it-delivered",
+      "reason": "frame.py - pinned a clear that no longer exists: the direct path delivers no one-shot input, so there is nothing to clear. 'the direct chat path carries the one-shot inputs again' pins that instead - and is itself retired above."
+    }
+  ],
+  "mutants": [
+    {
+      "name": "a workspace continuation is read as fresh",
+      "file": "hive_ide/drivers.py",
+      "old": "    if strategy == \"workspace_continue\":",
+      "new": "    if False:"
+    },
+    {
+      "name": "the declared strategy stops deciding",
+      "file": "hive_ide/drivers.py",
+      "old": "    if strategy == \"conversation_id\":",
+      "new": "    if True:"
+    },
+    {
+      "name": "the rendered argv no longer corroborates the strategy",
+      "file": "hive_ide/drivers.py",
+      "old": "        return (LAUNCH_RESUME, reference) if carries else (LAUNCH_UNKNOWN, None)",
+      "new": "        return (LAUNCH_RESUME, reference)"
+    },
+    {
+      "name": "a command with nothing to resume is read as unknowable",
+      "file": "hive_ide/drivers.py",
+      "old": "    if not isinstance(reference, str) or not reference:",
+      "new": "    if False:"
+    },
+    {
+      "name": "a command that bakes in a resume is read as fresh",
+      "file": "hive_ide/drivers.py",
+      "old": "    return (LAUNCH_UNKNOWN, None) if carries else (LAUNCH_FRESH, None)",
+      "new": "    return (LAUNCH_FRESH, None)"
+    },
+    {
+      "name": "a foreign command is interpreted through our own rendering",
+      "file": "hive_ide/frame.py",
+      "old": "        if stored == comparable(ours.get(\"launch_argv\")):",
+      "new": "        if True:"
+    },
+    {
+      "name": "the launch flags this package adds are not filtered out",
+      "file": "hive_ide/frame.py",
+      "old": "        flags = set(getattr(definition, \"launch_flags\", None) or [])",
+      "new": "        flags = set()"
+    },
+    {
+      "name": "a self-selecting command is held to the id beside it",
+      "file": "hive_ide/drivers.py",
+      "old": "    if any(\n        str(part) in ConversationHolders.OVERRIDING_SELECTION_OPTIONS\n        for part in argv or []\n    ):",
+      "new": "    if False:"
+    },
+    {
+      "name": "a self-selecting command carries nothing for a guard",
+      "file": "hive_ide/frame.py",
+      "old": "                or may_land",
+      "new": "                or False"
+    },
+    {
+      "name": "a workspace-continuing driver may not land on the record's conversation",
+      "file": "hive_ide/frame.py",
+      "old": "        return cls._selects_for_itself(rendered.get(\"launch_argv\")) or (\n            strategy == \"workspace_continue\"\n        )",
+      "new": "        return cls._selects_for_itself(rendered.get(\"launch_argv\"))"
+    },
+    {
+      "name": "the strategy is read off the definition instead of the rendering",
+      "file": "hive_ide/frame.py",
+      "old": "        resume = rendered.get(\"resume\") if isinstance(rendered, dict) else None\n        strategy = resume.get(\"strategy\") if isinstance(resume, dict) else None",
+      "new": "        strategy = \"\""
+    },
+    {
+      "name": "an uninterpretable command may not land on it either",
+      "file": "hive_ide/frame.py",
+      "old": "        # path nothing reaches is a guard no test can observe.\n        return (LAUNCH_UNKNOWN, None, True)",
+      "new": "        # path nothing reaches is a guard no test can observe.\n        return (LAUNCH_UNKNOWN, None, False)"
+    },
+    {
+      "name": "the foreground chat spends the one-shot inputs after all",
+      "file": "hive_ide/frame.py",
+      "old": "        selected = self.prepare_agent_launch(record, deliver_inputs=False)",
+      "new": "        selected = self.prepare_agent_launch(record)"
+    },
+    {
+      "name": "the selection ignores a caller that spends nothing",
+      "file": "hive_ide/frame.py",
+      "old": "        argv = (\n            self.agent_launch_argv(record)\n            if deliver_inputs",
+      "new": "        argv = (\n            self.agent_launch_argv(record)\n            if True"
+    },
+    {
+      "name": "the older frame's gate labels its command a resume",
+      "file": "hive_ide/launch_gate.py",
+      "old": "            try:\n                frame.refuse_held_conversation(record)\n            except HeldConversationError as exc:",
+      "new": "            try:\n                frame.refuse_held_conversation(\n                    record,\n                    LaunchTarget(\n                        LAUNCH_RESUME,\n                        (record.get('driver') or {}).get('id'),\n                        (record.get('driver') or {}).get('resume', {}).get('reference'),\n                        None,\n                        (),\n                    ),\n                )\n            except HeldConversationError as exc:"
+    },
+    {
+      "name": "a destination that is not an established resume carries nothing",
+      "file": "hive_ide/frame.py",
+      "old": "        carried = (\n            stored\n            if kind != LAUNCH_RESUME",
+      "new": "        carried = (\n            stored\n            if False"
+    },
+    {
+      "name": "an established resume carries its reference too",
+      "file": "hive_ide/frame.py",
+      "old": "            if kind != LAUNCH_RESUME\n            and stored",
+      "new": "            if stored"
+    },
+    {
+      "name": "a malformed resume block reaches the attach decision raw",
+      "file": "hive_ide/frame.py",
+      "old": "        named = bool(AgentResumeState.reference_from_driver(driver))",
+      "new": "        named = bool((driver.get(\"resume\") or {}).get(\"reference\"))"
+    },
+    {
+      "name": "the attach reference is the short form its argv uses",
+      "file": "hive_ide/frame.py",
+      "old": "                LAUNCH_ATTACH,\n                driver_id,\n                AgentResumeState.reference_from_driver(driver),",
+      "new": "                LAUNCH_ATTACH,\n                driver_id,\n                ConversationHolders.attach_id(\n                    AgentResumeState.reference_from_driver(driver) or \"\"\n                ),"
+    },
+    {
+      "name": "a pending prompt suppresses the attach again",
+      "file": "hive_ide/frame.py",
+      "old": "        attach = self._attach_argv(driver, rows=rows) if named else None\n        if attach:",
+      "new": "        attach = self._attach_argv(driver, rows=rows) if named else None\n        if attach and not record.get(\"launch_prompt\"):"
+    },
+    {
+      "name": "the process table is read for every launch",
+      "file": "hive_ide/frame.py",
+      "old": "        if named and rows is None:",
+      "new": "        if rows is None:"
+    },
+    {
+      "name": "the command is built from a second look at the host",
+      "file": "hive_ide/frame.py",
+      "old": "        else:\n            argv = list(target.argv)",
+      "new": "        else:\n            argv = list(cls.agent_launch_argv(record))\n            _second = cls._attach_argv(record.get('driver') or {})\n            if _second and not record.get('launch_prompt'):\n                argv = _second"
+    },
+    {
+      "name": "validation and the holder check read the table separately",
+      "file": "hive_ide/frame.py",
+      "old": "        self.refuse_held_conversation(record, target, rows=rows)",
+      "new": "        self.refuse_held_conversation(record, target, rows=None)"
+    },
+    {
+      "name": "a promise is kept by a command that would not resume",
+      "file": "hive_ide/frame.py",
+      "old": "        if expect_reference is not None and (\n            target.kind != LAUNCH_RESUME or target.reference != expect_reference\n        ):",
+      "new": "        if False:"
+    },
+    {
+      "name": "only a promised launch refuses to attach with a prompt",
+      "file": "hive_ide/frame.py",
+      "old": "        if (\n            deliver_inputs\n            and record.get(\"launch_prompt\")\n            and target.kind == LAUNCH_ATTACH\n        ):",
+      "new": "        if (\n            expect_reference is not None\n            and record.get(\"launch_prompt\")\n            and target.kind == LAUNCH_ATTACH\n        ):"
+    },
+    {
+      "name": "the owner guard reads the record's metadata again",
+      "file": "hive_ide/frame.py",
+      "old": "        reference, driver_id = target.collides_with(), target.driver_id",
+      "new": "        reference, driver_id = (\n            AgentResumeState.reference_from_driver(record.get('driver') or {}),\n            target.driver_id,\n        )"
+    },
+    {
+      "name": "the holder guard reads the record's metadata again",
+      "file": "hive_ide/frame.py",
+      "old": "        reference = target.collides_with()",
+      "new": "        reference = AgentResumeState.reference_from_driver(record.get('driver') or {})"
+    },
+    {
+      "name": "a background host exempts every launch again",
+      "file": "hive_ide/frame.py",
+      "old": "        if target.kind == LAUNCH_ATTACH:\n            # Exempt only for a launch that is actually attaching.",
+      "new": "        if True:\n            # Exempt only for a launch that is actually attaching."
+    },
+    {
+      "name": "cleanup probes the host again after the panes are built",
+      "file": "hive_ide/frame.py",
+      "old": "        if selected is not None and selected.carries_a_prompt():",
+      "new": "        if (\n            not no_driver\n            and not self._is_sleeping(record)\n            and not self._attach_argv(record.get('driver') or {})\n        ):"
+    },
+    {
+      "name": "the direct chat path assembles its own argv again",
+      "file": "hive_ide/frame.py",
+      "old": "        argv = list(selected.argv) or argv",
+      "new": "        argv = list(self._agent_argv(record) or argv)"
+    },
+    {
+      "name": "the respawn consumes whatever the record held",
+      "file": "hive_ide/frame.py",
+      "old": "        if selected.carries_a_prompt():\n            # What the launched command carried is spent",
+      "new": "        if True:\n            # What the launched command carried is spent"
+    },
+    {
+      "name": "the respawn consumes nothing at all",
+      "file": "hive_ide/frame.py",
+      "old": "        if selected.carries_a_prompt():\n            # What the launched command carried is spent",
+      "new": "        if False:\n            # What the launched command carried is spent"
+    },
+    {
+      "name": "the cleanup writes back the record it was handed",
+      "file": "hive_ide/frame.py",
+      "old": "            fresh = self.store.read(\"sessions\", record[\"id\"])\n            if fresh is not None:",
+      "new": "            fresh = self.store.read(\"sessions\", record[\"id\"]) or record\n            if True:"
+    },
+    {
+      "name": "the cleanup consumes by key, not by what was delivered",
+      "file": "hive_ide/frame.py",
+      "old": "                spent = [k for k, v in delivered.items() if fresh.get(k) == v]",
+      "new": "                spent = [k for k in delivered if k in fresh]"
+    },
+    {
+      "name": "both one-shot inputs are consumed whatever rode",
+      "file": "hive_ide/frame.py",
+      "old": "        if isinstance(rode, str) and rode.strip():\n            return tuple(keys)",
+      "new": "        if False:\n            return tuple(keys)"
+    },
+    {
+      "name": "the gate's question goes back into a flag",
+      "file": "hive_ide/frame.py",
+      "old": "            [f\"--delay={delay:g}\", f\"--label={label}\"],",
+      "new": "            [f\"--delay={delay:g}\", f\"--label={label}\", \"--reference=x\"],"
+    },
+    {
+      "name": "the queued pane is not told its destination",
+      "file": "hive_ide/frame.py",
+      "old": "                        gate_reference=gate_reference if role == \"agent\" else None,",
+      "new": "                        gate_reference=None,"
+    },
+    {
+      "name": "an attach is asked the gate's question too",
+      "file": "hive_ide/frame.py",
+      "old": "        elif selected.kind == LAUNCH_ATTACH:\n            gate_reference = \"\"",
+      "new": "        elif selected.kind == LAUNCH_ATTACH:\n            gate_reference = selected.collides_with() or \"\""
+    },
+    {
+      "name": "the gate stops reading its destination from the environment",
+      "file": "hive_ide/launch_gate.py",
+      "old": "        declared = (\n            reference\n            if reference is not None\n            else os.environ.get(\"HIVE_IDE_LAUNCH_REFERENCE\")\n        )",
+      "new": "        declared = reference"
+    },
+    {
+      "name": "an older frame's gate loses its record check",
+      "file": "hive_ide/launch_gate.py",
+      "old": "        if declared is None:\n            # An older frame",
+      "new": "        if False:\n            # An older frame"
+    },
+    {
+      "name": "adoption searches the candidate rendering for the reference",
+      "file": "hive_ide/conversation.py",
+      "old": "        kind, destination = rendered_destination(ours)\n        return kind == LAUNCH_RESUME and destination == reference",
+      "new": "        return any(\n            reference in str(part) for part in ours.get('launch_argv') or []\n        )"
+    }
+  ]
+}

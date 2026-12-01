@@ -1,0 +1,51 @@
+{
+  "gate": "tests/test_process_identity.py tests/test_pane_lease.py tests/test_repair_self_guard.py",
+  "note": "whether a process is INSIDE the tmux server it is about to act on",
+  "mutants": [
+    {
+      "name": "no terminal anywhere is read as OUTSIDE, so a double-forked process may kill its own pane",
+      "file": "hive_ide/frame.py",
+      "old": "        if tty is None:\n            return None",
+      "new": "        if tty is None:\n            return True"
+    },
+    {
+      "name": "an ancestor that IS a pane's process no longer counts as inside",
+      "file": "hive_ide/frame.py",
+      "old": "        if any(pid in pane_pids for pid in pids):\n            return False",
+      "new": "        if False:\n            return False"
+    },
+    {
+      "name": "an unlistable server is read as outside rather than unknown",
+      "file": "hive_ide/frame.py",
+      "old": "        if listing.returncode != 0:\n            return None\n        pane_pids",
+      "new": "        if listing.returncode != 0:\n            return True\n        pane_pids",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the terminal comparison drops the macOS spelling, so it can never match",
+      "file": "hive_ide/frame.py",
+      "old": "        if short.startswith(\"tty\"):\n            names.add(short[3:])\n        else:\n            names.add(\"tty\" + short)",
+      "new": "        pass"
+    },
+    {
+      "name": "the kernel evidence is ignored, so the guard refuses as before",
+      "file": "hive_ide/frame.py",
+      "old": "            return False if self.caller_outside_panes() is True else None",
+      "new": "            return None",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "unknown kernel evidence is treated as a verdict",
+      "file": "hive_ide/frame.py",
+      "old": "            return False if self.caller_outside_panes() is True else None",
+      "new": "            return False",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "an incomplete walk returns partial evidence instead of unknown",
+      "file": "hive_ide/frame.py",
+      "old": "        if not reached_init:\n            return None",
+      "new": "        if not reached_init:\n            pass"
+    }
+  ]
+}

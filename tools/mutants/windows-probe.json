@@ -1,0 +1,24 @@
+{
+  "gate": "tests/test_windows_listing.py tests/test_protocol.py",
+  "note": "the windows listing probe",
+  "mutants": [
+    {
+      "name": "the redundant has-session probe comes back",
+      "file": "hive_ide/frame.py",
+      "old": "    def windows(self) -> dict[str, str]:\n",
+      "new": "    def windows(self) -> dict[str, str]:\n        if not self.exists():\n            return {}\n"
+    },
+    {
+      "name": "a failed listing is parsed instead of reported empty",
+      "file": "hive_ide/frame.py",
+      "old": "        if result.returncode != 0:\n            return {}\n        rows: dict[str, str] = {}",
+      "new": "        if False:\n            return {}\n        rows: dict[str, str] = {}"
+    },
+    {
+      "name": "untagged windows are reported as sessions",
+      "file": "hive_ide/frame.py",
+      "old": "            if session_id:\n                rows[session_id] = window_id",
+      "new": "            rows[session_id] = window_id"
+    }
+  ]
+}
