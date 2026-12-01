@@ -97,16 +97,35 @@ def test_guard_drops_a_gone_active_reference_and_launches_fresh(tmp_path, stores
     assert "claude" not in saved["agents"]["resume_ids"]
 
 
-def test_guard_drops_a_gone_parked_reference_but_keeps_the_active_driver(tmp_path, stores):
+def test_guard_keeps_a_gone_parked_reference_it_cannot_speak_for(tmp_path, stores):
+    """A parked claim has no launch of its own, so nothing here can delete it.
+
+    This used to assert the opposite — the parked reference dropped, the active
+    one kept — and the deletion was authorized by the ACTIVE driver's command.
+    That is one wrapper away from a loss: open Claude through a wrapper with its
+    own store, switch to bundled Codex, and the Codex command (ours, so
+    authoritative) licenses the bundled Claude probe to forget the wrapper's
+    live conversation. Authority is per driver now, and a record describes one
+    launch.
+
+    The parked reference is PERSISTED before the call. Left only on the
+    in-memory record, as it was, this test passes whichever way the rule goes:
+    a guard that declines to change anything writes nothing, and the assertion
+    then reads a record that never held the reference at all.
+    """
     store, record, workspace = _session(tmp_path)
     _transcript(stores["claude"])
     record["agents"]["resume_ids"]["codex"] = OTHER
+    store.write("sessions", record["id"], record)
 
-    ConversationGuard(store).check(record, working_dir=str(workspace), apply=True)
+    result = ConversationGuard(store).check(
+        record, working_dir=str(workspace), apply=True
+    )
 
     saved = store.find_session(record["id"])
-    assert saved["agents"]["resume_ids"] == {"claude": REF}
+    assert saved["agents"]["resume_ids"] == {"claude": REF, "codex": OTHER}
     assert saved["driver"]["resume"]["reference"] == REF
+    assert any("cannot speak for" in warning for warning in result["warnings"])
 
 
 def test_guard_leaves_an_unknown_reference_untouched(tmp_path):
@@ -1492,3 +1511,133 @@ def test_adopting_a_conversation_a_driver_cannot_resume_creates_nothing(
     assert code != 0
     assert "cannot resume conversation" in capsys.readouterr().err
     assert StateStore(state, workspace).list("sessions") == []
+
+
+# -- authority is per driver, and nothing rebuilds a command we did not write -------
+
+
+def _no_tmux(monkeypatch):
+    monkeypatch.setattr(Frame, "windows", lambda _self: {})
+    monkeypatch.setattr(Frame, "ensure", lambda _self, _record, **_kw: False)
+    monkeypatch.setattr(Frame, "apply_columns", lambda _self, _record: None)
+
+
+def test_an_active_driver_we_render_cannot_authorize_deleting_another_drivers_claim(
+    tmp_path, stores, monkeypatch
+):
+    """The move that broke the first shape of this fix, found by review.
+
+    Authority was read off the RECORD: if its current launch was one we render,
+    every claim on it was fair game. So open Claude through a wrapper with its
+    own store, switch to bundled Codex, and repair without the wrapper's
+    config — the Codex command is ours, so the bundled Claude probe was licensed
+    to forget the wrapper's live Claude conversation. A record describes one
+    launch, and that command says nothing about the store another driver used.
+    """
+    registry = _wrapper_registry()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="S", working_dir=workspace, source=_source(),
+        driver=registry.get("claude").resolve(
+            name="S", working_dir=str(workspace), conversation_reference=REF
+        ),
+    )
+    # ...then switched to bundled Codex, which IS a command this package renders.
+    record["driver"] = bundled_drivers()["codex"].resolve(
+        name="S", working_dir=str(workspace), conversation_reference=None
+    )
+    store.write("sessions", record["id"], record)
+    assert store.find_session(record["id"])["agents"]["resume_ids"] == {"claude": REF}
+    _no_tmux(monkeypatch)
+
+    result = SessionRepair(store, Frame(store, socket="test")).repair(
+        store.find_session(record["id"]), apply=True
+    )
+
+    assert store.find_session(record["id"])["agents"]["resume_ids"] == {"claude": REF}
+    assert any("cannot speak for" in warning for warning in result["warnings"])
+
+
+def test_repair_does_not_rebuild_a_configured_command_that_shares_an_executable(
+    tmp_path, stores, monkeypatch
+):
+    """A wrapper is not only a different executable.
+
+    The first shape of the refresh gate asked for the same executable and no
+    option we do not render — which a configured `codex resume project-chat`
+    satisfies, so repair rebuilt it into a bare `codex` and dropped the session
+    the wrapper existed to resume. The ordered comparison tolerates only the
+    values refresh exists to move: the name and the working directory.
+
+    This also pins the warning, which `repair()` gave no list to collect, so the
+    whole diagnostic was unreachable while its gate still worked.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    store = StateStore(tmp_path / "state", workspace)
+    stored_argv = ["codex", "resume", "project-chat", "--no-daemon"]
+    record = store.create_session(
+        name="S", working_dir=workspace, source=_source(),
+        driver={
+            "id": "codex", "label": "Codex", "capabilities": ["launch", "resume"],
+            "launch_argv": list(stored_argv),
+            "resume": {"strategy": "conversation_id", "reference": None},
+        },
+    )
+    _no_tmux(monkeypatch)
+
+    result = SessionRepair(store, Frame(store, socket="test")).repair(
+        store.find_session(record["id"]), apply=True
+    )
+
+    assert store.find_session(record["id"])["driver"]["launch_argv"] == stored_argv
+    assert any("does not generate" in warning for warning in result["warnings"]), (
+        "and the skipped refresh has to say so"
+    )
+
+
+def test_clearing_a_contested_launch_does_not_rebuild_a_wrapper(
+    tmp_path, stores, monkeypatch
+):
+    """The compound failure: one repair clearing a wrapper, then deleting behind it.
+
+    The wrapper moved from REF to OTHER and another session legitimately owns
+    REF, which its argv still names. Clearing that reference by re-rendering
+    replaced `/custom/claude` with the bundled command — and `may_speak_for`
+    then returned true for the same record, in the same repair, so the bundled
+    probe could delete OTHER as well. The conflict is still reported; the
+    command is not rebuilt out of drivers that are not this session's.
+    """
+    registry = _wrapper_registry()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="MOVER", working_dir=workspace, source=_source(),
+        driver=registry.get("claude").resolve(
+            name="MOVER", working_dir=str(workspace), conversation_reference=REF
+        ),
+    )
+    AgentResumeState(record).remember("claude", OTHER)
+    store.write("sessions", record["id"], record)
+    store.create_session(
+        name="OWNER", working_dir=workspace, source=_source(),
+        driver=bundled_drivers()["claude"].resolve(
+            name="OWNER", working_dir=str(workspace), conversation_reference=REF
+        ),
+    )
+    _no_tmux(monkeypatch)
+
+    result = SessionRepair(store, Frame(store, socket="test")).repair(
+        store.find_session(record["id"]), apply=True
+    )
+
+    saved = store.find_session(record["id"])
+    assert saved["driver"]["launch_argv"][0] == "/custom/claude"
+    assert "--house-flag" in saved["driver"]["launch_argv"]
+    assert saved["agents"]["resume_ids"] == {"claude": OTHER}, (
+        "the conversation this session moved to survives the same repair"
+    )
+    assert any("cannot be re-rendered here" in w for w in result["warnings"])

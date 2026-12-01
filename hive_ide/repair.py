@@ -97,7 +97,7 @@ class SessionRepair:
         )
         actions.extend(checked["actions"])
         warnings.extend(checked["warnings"])
-        self.refresh_driver(repaired, actions, apply=apply)
+        self.refresh_driver(repaired, actions, apply=apply, warnings=warnings)
         # Before anything tries to start an agent: a driver stranded in a retired
         # frame owns this conversation, and the launch guard will refuse every
         # relaunch while it does. Rebuilding cannot clear it — only releasing it can.
@@ -913,6 +913,22 @@ class SessionRepair:
                 f"active {driver_id} conversation ref belongs to "
                 f"{owner.get('name')}, and {driver_id} is not available here to "
                 "re-render the launch; it still resumes that conversation"
+            )
+            return False
+        if not ConversationGuard(
+            self.store, registry=self.registry
+        ).launch_shape_is_ours(record, driver_id):
+            # Known here, but not ours to rewrite. Clearing the reference by
+            # re-rendering replaced a wrapper with the bundled command, and the
+            # same repair then found a launch this installation does render and
+            # let the bundled probe delete the conversation the session had
+            # moved to. The conflict is still reported; the command is not
+            # rebuilt out of drivers that are not this session's.
+            warnings.append(
+                f"active {driver_id} conversation ref belongs to "
+                f"{owner.get('name')}, and this session's launch is a command "
+                "this installation does not generate, so it cannot be "
+                "re-rendered here; it still resumes that conversation"
             )
             return False
         record["driver"] = driver.resolve(

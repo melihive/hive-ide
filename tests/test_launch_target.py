@@ -1333,6 +1333,12 @@ def test_a_resume_command_with_a_second_id_baked_in_promises_nothing(
     assert target.carried == REF, (
         "a collision guard is still told which conversation the command may land on"
     )
+    # NOT asserted as correct: the guards are told about A and never about the
+    # BAKED id, which is where this command actually lands. An ordinary open can
+    # therefore still start a second driver on it. Closing that means carrying
+    # more than one reference to the gate, which is the frame/gate protocol - the
+    # surface that has already produced two mixed-version defects - so it is a
+    # task of its own rather than a rider on this one.
     guard = ConversationGuard(store, registry=registry)
     assert guard.launch_would_resume(record, "claude", REF) is False, (
         "and it may not be adopted or claimed through either"
@@ -1382,6 +1388,80 @@ def test_a_working_directory_holding_an_id_is_not_a_baked_in_conversation(
     moved = StateStore(store.home, workspace)
     record = _session(moved, "A", bundled_drivers()["codex"], REF)
     assert OTHER in " ".join(record["driver"]["launch_argv"]), "the premise"
+
+    target = _frame(moved, monkeypatch).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_RESUME, REF)
+
+
+def test_a_configured_resume_template_ending_in_a_bare_word_promises_nothing(
+    store, monkeypatch, claude_store
+):
+    """A baked selector need not be UUID-shaped: `codex resume project-chat`.
+
+    Rendering appends our reference, so codex gets `resume project-chat <A>` —
+    it resumes `project-chat` and reads A as the prompt. The id scan cannot see
+    this, because `project-chat` is not id-shaped, and nothing structural
+    separates it from the legitimate `resume` subcommand in front of it. So a
+    DECLARED template whose last token is a bare word is not vouched for, and
+    the command promises nothing.
+
+    The cost is real and accepted: a configured driver mirroring `codex resume`
+    is UNKNOWN and loses its wake. The cost the other way is a prompt delivered
+    into somebody else's conversation.
+    """
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "codex",
+        {
+            "command": ["codex"],
+            "resume_argv": ["codex", "resume", "project-chat"],
+            "resume_strategy": "conversation_id",
+            "capabilities": ["launch", "resume"],
+        },
+    )
+    record = _session(store, "A", registry.get("codex"), REF)
+    assert "project-chat" in record["driver"]["launch_argv"], "the premise"
+
+    target = _frame(store, monkeypatch, registry).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_UNKNOWN, None)
+    assert ConversationGuard(store, registry=registry).launch_would_resume(
+        record, "codex", REF
+    ) is False
+
+
+def test_the_bundled_drivers_own_templates_are_vouched_for(
+    store, monkeypatch, claude_store
+):
+    """The control for the rule above, and the reason it is provenance-based.
+
+    `codex resume` ends in a bare word too. This package wrote that template, so
+    it knows the word is the subcommand — which is exactly the knowledge a
+    configured template does not come with. Without this, "unvouched" would take
+    every Codex session in the install with it.
+    """
+    record = _session(store, "A", bundled_drivers()["codex"], REF)
+
+    target = _frame(store, monkeypatch).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_RESUME, REF)
+
+
+def test_a_working_directory_ending_in_an_id_is_not_a_second_conversation(
+    store, monkeypatch, claude_store
+):
+    """`-C /srv/job=<uuid>` is a directory, not a selector.
+
+    The id scan split every token on `=` to catch `--flag=<id>`, so the tail of
+    a path became a conversation the command names — and a legitimate resume was
+    refused. Only a token that starts with `-` carries an option value.
+    """
+    workspace = store.home.parent / f"srv-job={OTHER}"
+    workspace.mkdir(parents=True)
+    moved = StateStore(store.home, workspace)
+    record = _session(moved, "A", bundled_drivers()["codex"], REF)
+    assert any(OTHER in str(part) for part in record["driver"]["launch_argv"])
 
     target = _frame(moved, monkeypatch).select_launch(record)
 

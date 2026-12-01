@@ -638,3 +638,41 @@ def test_a_record_with_no_agents_block_still_wakes_on_its_launch(
     launched = " ".join(live_guard.launches())
     assert f"--resume {REFERENCE}" in launched
     assert PROMPT in launched, "and the prompt rode the launch it promised"
+
+
+def test_a_refused_wake_does_not_spend_a_prompt_that_was_already_queued(
+    tmp_path, capsys, live_guard
+):
+    """Reordering the checks made this reachable, so it is this change's bug.
+
+    The owner and holder checks now run after the claim is read, which means a
+    refusal can land AFTER this wake has staged its prompt over one that was
+    already waiting on the sleeping record. The rollback popped the field
+    unconditionally, spending an undelivered instruction on a launch that never
+    ran. It puts back whatever was there, which is usually nothing.
+    """
+    store, record = _session(tmp_path, "claude")
+    _transcript(live_guard.projects, REFERENCE)
+    record["launch_prompt"] = "the instruction that was already waiting"
+    store.write("sessions", record["id"], record)
+    _sleep(tmp_path, record)
+    # Another session is on the conversation this one claims, so the launch is
+    # refused after the prompt has been staged.
+    store.create_session(
+        name="OWNER",
+        working_dir=store.workspace_key,
+        source={"kind": "stable", "interpreter": sys.executable, "version": "test"},
+        driver=bundled_drivers()["claude"].resolve(
+            name="OWNER", working_dir=str(store.workspace_key),
+            conversation_reference=REFERENCE,
+        ),
+    )
+    live_guard.calls.clear()
+
+    code, out = _wake(tmp_path, capsys, record["id"], prompt="the newer one")
+
+    assert code == 1, out
+    asleep = store.find_session(record["id"])
+    assert Frame._is_sleeping(asleep)
+    assert asleep["launch_prompt"] == "the instruction that was already waiting"
+    assert not live_guard.launches()

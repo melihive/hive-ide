@@ -58,14 +58,22 @@ class ConversationGuard:
             status = self.status(driver_id, reference, working_dir)
             short = reference[:8]
             if status.state == ConversationState.GONE:
-                if not self.may_speak_for(record):
+                if not self.may_speak_for(record, driver_id):
+                    parked = (record.get("driver") or {}).get("id") != driver_id
                     warnings.append(
                         f"{driver_id} conversation {short} is not in the store "
-                        "this installation probes, but this session's launch is "
-                        "a command it does not generate (a configured wrapper, "
-                        "or a record from another version), so the store probed "
-                        "here may not be the session's own; this installation "
-                        "cannot speak for that conversation and the claim is kept"
+                        "this installation probes, but "
+                        + (
+                            "this session is not on that driver, so it has no "
+                            "launch of its own here to say which store it used"
+                            if parked
+                            else "this session's launch is a command it does "
+                            "not generate (a configured wrapper, or a record "
+                            "from another version), so the store probed here "
+                            "may not be the session's own"
+                        )
+                        + "; this installation cannot speak for that "
+                        "conversation and the claim is kept"
                     )
                     continue
                 agents.forget(driver_id)
@@ -266,16 +274,34 @@ class ConversationGuard:
             working_dir=str(record.get("working_dir") or self.store.workspace_key),
             conversation_reference=AgentResumeState.reference_from_driver(driver),
         )
-        mine = [str(part) for part in ours.get("launch_argv") or []]
-        stored = [str(part) for part in driver.get("launch_argv") or []]
-        if not mine or not stored or mine[0] != stored[0]:
+        flags = set(getattr(definition, "launch_flags", None) or [])
+        mine = [
+            str(part) for part in ours.get("launch_argv") or [] if part not in flags
+        ]
+        stored = [
+            str(part)
+            for part in driver.get("launch_argv") or []
+            if part not in flags
+        ]
+        if not mine or len(mine) != len(stored):
             return False
-        options = {part for part in mine if part.startswith("-")}
+        # The ONLY tolerated differences are the values refresh exists to move,
+        # at the positions our own rendering puts them. Matching loosely — same
+        # executable, no option we do not render — accepted commands that are
+        # not ours at all: a configured `codex resume project-chat --no-daemon`
+        # shares its executable with the bundled driver and adds no option, and
+        # was rebuilt into a bare `codex --no-daemon`, dropping the session the
+        # wrapper existed to resume.
+        movable = {
+            " ".join(str(record.get("name") or "").split()),
+            str(record.get("working_dir") or self.store.workspace_key),
+        } - {""}
         return all(
-            part in options for part in stored[1:] if part.startswith("-")
+            ours_part == stored_part or ours_part in movable
+            for ours_part, stored_part in zip(mine, stored)
         )
 
-    def may_speak_for(self, record: dict[str, Any]) -> bool:
+    def may_speak_for(self, record: dict[str, Any], driver_id: str) -> bool:
         """May this installation DESTROY one of this session's claims?
 
         Forgetting a reference is the one act here that cannot be undone: the
@@ -299,9 +325,18 @@ class ConversationGuard:
         their probes are the stores it uses. That is the same sentence the kill
         path settled on in Phase 83 and `_may_re_render` applies to rewriting,
         now applied to deleting, so one rule covers both halves of a reconcile.
-        Asked about the record's own driver rather than per driver id: a PARKED
-        reference has no stored launch of its own to vouch for it, and a session
-        whose current launch we render is a session whose config we are running.
+        Asked per DRIVER, which means a PARKED reference can never be deleted
+        here: the record describes one launch, its current driver's, and that
+        command is no evidence about the store some other driver used. Taking
+        the record's active launch as authority over all of its claims was this
+        fix's first shape, and the review broke it in one move — open Claude
+        through a wrapper, switch to bundled Codex, repair without the wrapper's
+        config, and the active Codex command (ours, so authoritative) licensed
+        the bundled Claude probe to delete the wrapper's live parked claim.
+
+        A parked claim therefore accumulates until its own driver is current
+        again, which is the inert direction, and it is reported each time so the
+        stalemate is visible rather than silent.
 
         STATED LIMIT — this establishes that the DEFINITION is ours, not that
         the store is the same one. Two invocations with different
@@ -311,10 +346,10 @@ class ConversationGuard:
         at launch; what is closed here is every wrapper distinguishable from its
         own argv, which is what the field fault was.
         """
-        driver = record.get("driver") or {}
-        driver_id = driver.get("id")
-        if not isinstance(driver_id, str) or not driver_id:
-            return False
+        # `launch_is_ours` answers per driver by construction — it refuses a
+        # driver id the record is not on — so asking it about THIS id is the
+        # whole rule. A second id check here read as defence and was dead code:
+        # nothing could reach it, so no test could observe it.
         return self.launch_is_ours(record, driver_id)
 
     def launch_would_resume(

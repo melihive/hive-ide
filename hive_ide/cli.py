@@ -441,9 +441,23 @@ def _refuse_restore_onto_a_claimed_conversation(
     if record is None:
         return
     agents = (record.get("agents") or {}).get("resume_ids")
-    for driver_id, reference in (agents or {}).items():
-        if not isinstance(driver_id, str) or not isinstance(reference, str):
-            continue
+    claims = {
+        driver_id: reference
+        for driver_id, reference in (agents or {}).items()
+        if isinstance(driver_id, str) and isinstance(reference, str)
+    }
+    # A record with no `agents` block at all owns the conversation its LAUNCH
+    # names — the one exception `_owns_conversation` keeps, so an archive from
+    # before per-driver references has a claim this must check too. Reading
+    # `resume_ids` alone made zero lookups for exactly those records, which is
+    # the shape most likely to have been archived long enough for someone else
+    # to take its conversation.
+    own_driver = (record.get("driver") or {}).get("id")
+    if not claims and isinstance(own_driver, str) and own_driver:
+        legacy = AgentResumeState.session_reference(record, own_driver)
+        if legacy:
+            claims[own_driver] = legacy
+    for driver_id, reference in claims.items():
         owner = store.find_conversation_owner(
             driver_id=driver_id,
             reference=reference,
@@ -604,6 +618,7 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
     # as a failed launch, which puts the session back to sleep with its prompt
     # unspent.
     slept = record.get("sleep")
+    queued = record.get("launch_prompt")
     record["launch_prompt"] = args.prompt
     store.write("sessions", record["id"], record)
     # Out of the sleeping state BEFORE the launch: a sleeping record builds the
@@ -615,7 +630,15 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
     except (HiveIdeError, OSError) as exc:
         current = store.find_session(record["id"])
         if current is not None:
-            current.pop("launch_prompt", None)
+            # Put back whatever was there, which is usually nothing. The owner
+            # and holder checks moved behind the claim read, so a refusal can
+            # now happen AFTER this wake staged its prompt over one that was
+            # already waiting — and popping unconditionally spent an
+            # undelivered instruction on a launch that never ran.
+            if isinstance(queued, str) and queued:
+                current["launch_prompt"] = queued
+            else:
+                current.pop("launch_prompt", None)
             current["sleep"] = slept
             store.write("sessions", current["id"], current)
             _write_sleeping_status(store, current, utc_now())
@@ -796,12 +819,31 @@ def cmd_current_chat(args: argparse.Namespace) -> dict[str, Any]:
             and fresh_driver.get("id") == driver_id
             and AgentResumeState.reference_from_driver(fresh_driver) == reference
         ):
-            fresh["driver"] = driver.resolve(
+            canonical = driver.resolve(
                 name=fresh.get("name") or record["name"],
                 working_dir=fresh.get("working_dir") or record["working_dir"],
                 conversation_reference=reference,
             )
-            store.write("sessions", record["id"], fresh)
+            # Only if it is the same EXECUTABLE. Re-rendering another program's
+            # command is not canonicalizing, it is substitution — a wrapper
+            # reaching `chat` without its config had `/custom/claude` replaced by
+            # the bundled `claude`, and the next reconcile then found a launch we
+            # do render and let the bundled probe delete the live conversation
+            # behind it.
+            #
+            # The executable only, not the whole shape `refresh_driver` compares:
+            # dropping a flag this driver does not render is the documented job
+            # of this path, and a drifted flag is the same string as a wrapper's
+            # house flag. A wrapper sharing an executable with the driver it
+            # wraps therefore still loses its flags here — a pre-existing,
+            # deliberate bound. What is closed is the substitution of a different
+            # program, which no canonicalization can want.
+            if (
+                list(fresh_driver.get("launch_argv") or [])[:1]
+                == list(canonical.get("launch_argv") or [])[:1]
+            ):
+                fresh["driver"] = canonical
+                store.write("sessions", record["id"], fresh)
     return Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)).current_chat(record)
 
 
@@ -1231,6 +1273,7 @@ def _available_switch_reference(
     record: dict[str, Any],
     agents: AgentResumeState,
     driver_id: str,
+    guard: ConversationGuard,
 ) -> str | None:
     reference = agents.reference_for(driver_id)
     if not reference:
@@ -1252,15 +1295,21 @@ def _available_switch_reference(
             # The same cross-workspace ambiguity the repair sweep reports, and
             # the same reasoning — except that here `forget` ran before anything
             # else, so a claim the sweep had deliberately preserved disappeared
-            # on the next switch. Refused rather than quietly started fresh: a
-            # switch that silently drops the conversation it was asked to resume
-            # has done something other than what it said.
-            raise UsageError(
-                f"Driver {driver_id!r} conversation {reference!r} is also "
-                f"claimed by session {elsewhere.get('name')!r} in workspace "
-                f"{elsewhere.get('workspace_key')!r}. Nothing was switched; "
-                "archive or switch whichever session should not hold it."
-            )
+            # on the next switch.
+            #
+            # Refused only when the switch would actually TAKE the disputed
+            # conversation. A target that renders a fresh command cannot collide
+            # with anyone, so refusing it blocked a provably safe switch over a
+            # conflict it was not part of; it proceeds, and the claim it is not
+            # using is left alone rather than dropped.
+            if guard.launch_would_resume(record, driver_id, reference):
+                raise UsageError(
+                    f"Driver {driver_id!r} conversation {reference!r} is also "
+                    f"claimed by session {elsewhere.get('name')!r} in workspace "
+                    f"{elsewhere.get('workspace_key')!r}. Nothing was switched; "
+                    "archive or switch whichever session should not hold it."
+                )
+            return None
         return reference
     agents.forget(driver_id)
     return None
@@ -1276,7 +1325,10 @@ def cmd_switch_driver(args: argparse.Namespace) -> dict[str, Any]:
         raise UsageError(f"Driver {args.driver!r} is unavailable: {availability.detail}.")
     previous_driver = (record.get("driver") or {}).get("id")
     agents = AgentResumeState(record)
-    reference = _available_switch_reference(store, record, agents, args.driver)
+    reference = _available_switch_reference(
+        store, record, agents, args.driver,
+        ConversationGuard(store, registry=registry),
+    )
     previous_reference = (
         agents.reference_for(previous_driver)
         if isinstance(previous_driver, str)

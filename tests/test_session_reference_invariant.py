@@ -997,3 +997,48 @@ def test_the_launch_path_itself_asks_whether_the_conversation_is_someone_elses(
 
     with pytest.raises(HeldConversationError):
         frame.prepare_agent_launch(a)
+
+
+def test_chat_does_not_rebuild_another_programs_command(store, monkeypatch):
+    """`chat` canonicalizes a stale launch — not somebody else's executable.
+
+    Reached without the wrapper's `--config`, it re-rendered any matching driver
+    id and reference through the drivers THIS invocation resolved, so
+    `/custom/claude --house-flag` became a bare `claude`. The next reconcile then
+    found a launch this installation does render, and the bundled probe was
+    licensed to delete the live conversation behind it: `chat` was the writer
+    that made the deletion legal.
+    """
+    from types import SimpleNamespace
+
+    from hive_ide import cli
+
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "claude",
+        {
+            "command": ["/custom/claude", "--house-flag"],
+            "resume_argv": ["/custom/claude", "--house-flag", "--resume"],
+            "resume_strategy": "conversation_id",
+        },
+    )
+    record = store.create_session(
+        name="WRAPPED",
+        working_dir=store.workspace_key,
+        source={"kind": "stable", "interpreter": "/usr/bin/python3", "version": "0"},
+        driver=registry.get("claude").resolve(
+            name="WRAPPED", working_dir=str(store.workspace_key),
+            conversation_reference=LEFT,
+        ),
+    )
+    stored = list(record["driver"]["launch_argv"])
+    monkeypatch.setattr(
+        bundled_drivers()["claude"].__class__,
+        "detect",
+        lambda self: SimpleNamespace(available=True, detail=""),
+    )
+    monkeypatch.setattr(Frame, "current_chat", lambda self, rec: {"ok": True})
+
+    assert cli.cmd_current_chat(_chat_args(store, record)) == {"ok": True}
+
+    assert store.find_session(record["id"])["driver"]["launch_argv"] == stored

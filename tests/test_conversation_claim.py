@@ -848,3 +848,88 @@ def test_the_first_write_does_not_claim_what_its_command_cannot_reach(
     assert store.find_conversation_owner(driver_id="claude", reference=X) is None, (
         "and nothing else may be refused the conversation on the strength of it"
     )
+
+
+def test_restore_checks_a_legacy_archive_that_owns_through_its_launch(
+    tmp_path, claude_store, capsys
+):
+    """The restore preflight read `resume_ids`, which a legacy record has none of.
+
+    A record written before per-driver references owns the conversation its
+    LAUNCH names — the one exception the ownership rule keeps — so the preflight
+    made zero lookups for exactly the records most likely to have been archived
+    long enough for someone else to take their conversation.
+    """
+    from hive_ide.cli import main
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    _transcript(claude_store, X)
+
+    legacy = _session(store, "OLD", X)
+    legacy.pop("agents", None)
+    store.write("sessions", legacy["id"], legacy)
+    store.archive_session(legacy["id"])
+    assert "agents" not in store.read("archive", legacy["id"]), "the premise"
+
+    taker = _session(store, "TAKER", None)
+    base = ["--state-home", str(store.home), "--workspace-key", store.workspace_key]
+    assert main([*base, "attach-conversation", f"--session-id={taker['id']}",
+                 "--driver=claude", f"--reference={X}"]) == 0
+    capsys.readouterr()
+
+    assert main([*base, "resume", f"--session-id={legacy['id']}"]) != 0
+    assert "TAKER" in capsys.readouterr().err
+    assert store.read("archive", legacy["id"]) is not None
+
+
+def test_switch_driver_proceeds_when_the_target_could_not_take_the_conversation(
+    tmp_path, claude_store, capsys
+):
+    """A refusal has to be about a collision that could actually happen.
+
+    The disputed claim belongs to a target driver that renders no resume at all,
+    so switching to it cannot take the conversation from anyone — and refusing
+    blocked a provably safe switch over a conflict it was not part of. It
+    proceeds, and the claim it is not using is left alone rather than dropped.
+    """
+    from hive_ide.cli import main
+
+    state = tmp_path / "state"
+    mine = tmp_path / "mine"
+    theirs = tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    my_store = StateStore(state, mine)
+    their_store = StateStore(state, theirs)
+    config = tmp_path / "config.json"
+    config.write_text(
+        '{"drivers": {"codex": {"command": ["codex"], "resume_strategy": "none"}}}',
+        encoding="utf-8",
+    )
+
+    record = _session(my_store, "MINE", None)
+    AgentResumeState(record).remember("codex", X)
+    my_store.write("sessions", record["id"], record)
+    rival = _session(their_store, "THEIRS", None)
+    AgentResumeState(rival).remember("codex", X)
+    their_store.write("sessions", rival["id"], rival)
+
+    code = main([
+        "--state-home", str(state),
+        "--workspace-key", str(mine),
+        f"--config={config}",
+        "switch-driver",
+        f"--session-id={record['id']}",
+        "--driver=codex",
+    ])
+    capsys.readouterr()
+
+    assert code == 0, "a fresh launch collides with nobody"
+    saved = my_store.find_session(record["id"])
+    assert saved["driver"]["id"] == "codex"
+    assert saved["agents"]["resume_ids"].get("codex") == X, (
+        "the disputed claim is preserved, not dropped, and not used"
+    )
+    assert X not in " ".join(saved["driver"]["launch_argv"])
