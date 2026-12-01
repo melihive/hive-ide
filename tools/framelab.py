@@ -49,11 +49,40 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT / "logs"
 
-#: Session and terminal row prefixes, and the four checkout icons, as escapes --
-#: never literal glyphs: this file is read in a terminal that crashes on a
-#: font-fallback glyph, and these strings only ever go to a comparison.
-ROW_PREFIXES = ("\U0001f506", "\U0001f4bb")
-CHECKOUT_ICONS = ("\U0001f500", "\U0001f6a2", "\U000023f3", "\U00002705")
+def frame_icons(state_home: Path, workspace_key: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(row prefixes, checkout icons) as THIS frame draws them.
+
+    Both were hardcoded to two driver glyphs and four checkout glyphs. Codex
+    established that a Codex or Antigravity row then matched no prefix, so
+    `own_row_has_icon` returned None for it -- and None means "no such row", so
+    those arrivals silently contributed ZERO blank frames to the very census that
+    exists to count them. The package's defaults plus this frame's own config
+    overrides are the only honest source.
+    """
+    from hive_ide.config import DEFAULT_SIDEBAR
+    from hive_ide.paths import workspace_hash
+    from hive_ide.sidebar_plugins import CheckoutProvider
+
+    icons = json.loads(json.dumps(DEFAULT_SIDEBAR["icons"]))
+    try:
+        configured = json.loads(
+            (state_home / "workspaces" / workspace_hash(workspace_key) / "config.json")
+            .read_text(encoding="utf-8")
+        )
+    except (OSError, json.JSONDecodeError, TypeError):
+        configured = {}
+    for region, values in (configured.get("sidebar") or {}).get("icons", {}).items():
+        if isinstance(values, dict):
+            icons.setdefault(region, {})
+            icons[region].update(values)
+
+    prefixes = tuple(sorted({
+        glyph for name, glyph in (icons.get("drivers") or {}).items()
+        if name != "default" and glyph
+    }))
+    checkout = dict(CheckoutProvider.default_icons)
+    checkout.update((icons.get("providers") or {}).get("checkout") or {})
+    return prefixes, tuple(sorted({glyph for glyph in checkout.values() if glyph}))
 
 #: `python -m` from the worktree would import the worktree. Every measured
 #: subprocess runs from here instead.
@@ -77,8 +106,13 @@ class Frame:
 
     PREFIX = "hive-ide-next-"
 
-    def __init__(self, socket: str, session: str, state_home: Path, workspace_key: str):
+    def __init__(self, socket: str, path: Path | None, session: str,
+                 state_home: Path, workspace_key: str):
         self.socket = socket
+        #: The socket's absolute path. Every tmux call and every measured child is
+        #: addressed through it, so the tool and the code it measures can never end
+        #: up talking to two different servers of the same name.
+        self.path = path
         self.session = session
         self.state_home = state_home
         self.workspace_key = workspace_key
@@ -89,7 +123,9 @@ class Frame:
         from hive_ide.paths import state_home, workspace_hash, workspace_key
 
         home = Path(args.state_home) if args.state_home else state_home()
-        sockets = cls._live_sockets()
+        found = cls._live_sockets(home)
+        paths = dict(found)
+        sockets = [name for name, _ in found]
         key = workspace_key(args.workspace) if args.workspace else None
         expected = cls.PREFIX + workspace_hash(key)[:8] if key is not None else None
 
@@ -122,14 +158,21 @@ class Frame:
                 f"--workspace {args.workspace} is frame {expected}, but --socket says "
                 f"{socket}. One of the two is not the frame you meant; nothing was measured."
             )
-        session = args.session or cls._only_session(socket)
+        path = paths.get(socket)
+        session = args.session or cls._only_session(socket, path)
         suffix = socket[len(cls.PREFIX):]
         if key is None:
             key = cls._workspace_of(home, suffix) or ""
-        return cls(socket, session, home, key)
+        if not key:
+            raise SystemExit(
+                f"cannot tell which workspace {socket} belongs to -- name it with "
+                "--workspace. Measuring with an empty workspace key would read the "
+                "wrong cache and report about the wrong frame."
+            )
+        return cls(socket, path, session, home, key)
 
     @classmethod
-    def _socket_dir(cls) -> Path | None:
+    def _socket_dir(cls, state_home: Path | None = None) -> Path | None:
         """Where this machine's hive-ide sockets are.
 
         NOT `/tmp/tmux-<uid>`: the package deliberately moves them under the state
@@ -143,6 +186,11 @@ class Frame:
         if os.environ.get("TMUX_TMPDIR"):
             base = Path(os.environ["TMUX_TMPDIR"])
             candidates += [base / f"tmux-{uid}", base]
+        # The package's default durable directory, which an ordinary shell with
+        # TMUX_TMPDIR unset would otherwise never be looked in -- so the tool
+        # reported "no frame" while one was running. Found by Codex.
+        if state_home is not None:
+            candidates += [state_home / "sockets" / f"tmux-{uid}", state_home / "sockets"]
         candidates.append(Path(f"/tmp/tmux-{uid}"))
         for directory in candidates:
             if directory.is_dir() and any(
@@ -152,14 +200,14 @@ class Frame:
         return None
 
     @classmethod
-    def _live_sockets(cls) -> list[str]:
+    def _live_sockets(cls, state_home: Path | None = None) -> list[tuple[str, Path]]:
         """Only the sockets a server actually ANSWERS on.
 
         A socket file outlives its server -- that is what the orphan sweeper is
         for -- so the file existing is not evidence of a frame. Each candidate is
         asked, and a silent one is not offered as a frame to measure.
         """
-        directory = cls._socket_dir()
+        directory = cls._socket_dir(state_home)
         if directory is None:
             return []
         live = []
@@ -171,15 +219,18 @@ class Frame:
                 capture_output=True, text=True,
             )
             if answered.returncode == 0:
-                live.append(path.name)
+                # The PATH travels with the name. Probing with `-S <path>` and then
+                # addressing with `-L <name>` can resolve two different servers when
+                # TMUX_TMPDIR does not match the directory the socket was found in.
+                live.append((path.name, path))
         return live
 
     @classmethod
-    def _only_session(cls, socket: str) -> str:
+    def _only_session(cls, socket: str, path: Path | None) -> str:
         raw = subprocess.run(
-            ["tmux", "-L", socket, "list-sessions", "-F", "#{session_name}"],
+            ["tmux", *cls._address(socket, path), "list-sessions", "-F", "#{session_name}"],
             capture_output=True, text=True,
-        )  # -L resolves inside TMUX_TMPDIR, the same directory _socket_dir found
+        )
         names = [line.strip() for line in raw.stdout.splitlines() if line.strip()]
         if len(names) != 1:
             raise SystemExit(
@@ -218,9 +269,15 @@ class Frame:
 
     # --- tmux ---------------------------------------------------------------
 
+    @staticmethod
+    def _address(socket: str, path: Path | None) -> list[str]:
+        """`-S <path>` when the path is known, `-L <name>` only as a fallback."""
+        return ["-S", str(path)] if path is not None else ["-L", socket]
+
     def tmux(self, args: list[str], check: bool = True) -> str:
         out = subprocess.run(
-            ["tmux", "-L", self.socket, *args], capture_output=True, text=True
+            ["tmux", *self._address(self.socket, self.path), *args],
+            capture_output=True, text=True,
         )
         if check and out.returncode != 0:
             raise SystemExit(f"tmux {args}: {out.stderr.strip()}")
@@ -265,6 +322,22 @@ class Frame:
     def body(self, pane: str, colour: bool = False) -> str:
         args = ["capture-pane", "-p"] + (["-e"] if colour else []) + ["-t", pane]
         return self.tmux(args)
+
+
+def child_env(frame: Frame, extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The environment a measured child needs to find the SAME tmux server.
+
+    The package's `--tmux-socket` takes a NAME and resolves it with `-L`, i.e.
+    inside `TMUX_TMPDIR`. If this tool found the socket in the state home while
+    the child's environment points at `/tmp`, the child addresses a different
+    server of the same name -- and the measurement is of nothing.
+    """
+    environment = dict(os.environ)
+    if frame.path is not None:
+        # tmux appends its own `tmux-<uid>`, so TMUX_TMPDIR is the level above.
+        environment["TMUX_TMPDIR"] = str(frame.path.parent.parent)
+    environment.update(extra or {})
+    return environment
 
 
 def report(lines: list[str], log_name: str) -> int:
@@ -406,7 +479,8 @@ def cmd_cache_sample(frame: Frame, args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
-def own_row_has_icon(body: str, name: str) -> bool | None:
+def own_row_has_icon(body: str, name: str, prefixes: tuple[str, ...],
+                     checkout: tuple[str, ...]) -> bool | None:
     """Does the destination's own row carry a checkout icon? None = no such row.
 
     None is NOT "no icon" -- a row that is not on screen says nothing about
@@ -415,26 +489,33 @@ def own_row_has_icon(body: str, name: str) -> bool | None:
     """
     lines = [line.rstrip() for line in body.splitlines()]
     for position, line in enumerate(lines):
-        if name and name in line and line.startswith(ROW_PREFIXES):
+        if name and name in line and line.startswith(prefixes):
             detail = lines[position + 1] if position + 1 < len(lines) else ""
-            return any(icon in detail for icon in CHECKOUT_ICONS)
+            return any(icon in detail for icon in checkout)
     return None
 
 
-def hop(frame: Frame, interpreter: str, observe: float = 2.5) -> dict:
+def hop(frame: Frame, interpreter: str, prefixes: tuple[str, ...],
+        checkout: tuple[str, ...], observe: float = 2.5) -> dict:
     """One switch, driven by the command the `prefix n` binding itself runs."""
     origin_index, origin_name = frame.current_window()
     origin_session = frame.session_id_of(origin_index)
     before = {index: frame.body(frame.sidebar_pane(index)) for index in frame.windows()}
+    # Popen, not run: `nav` PREPAINTS, selects the window and selects the pane
+    # before it exits, so waiting for it to finish means the whole prepaint and
+    # any transient blank inside it happen before the first observation. A nav
+    # that used the entire budget left the poll loop never running at all, and the
+    # switch still looked clean. Found by Codex.
     start = time.monotonic()
-    subprocess.run(
+    child = subprocess.Popen(
         [interpreter, "-m", "hive_ide.nav",
          "--state-home", str(frame.state_home),
          "--workspace-key", frame.workspace_key,
          "--session-id", origin_session,
          "--tmux-socket", frame.socket,
          "--direction", "next"],
-        capture_output=True, text=True, cwd=NEUTRAL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=NEUTRAL,
+        env=child_env(frame),
     )
     select_ms = paint_ms = settle_ms = None
     destination = pane = latest = None
@@ -457,11 +538,18 @@ def hop(frame: Frame, interpreter: str, observe: float = 2.5) -> dict:
                 paint_ms = now
             settle_ms = now
             latest = body
-            icon_frames.append(own_row_has_icon(body, destination[1]))
-    final_icon = own_row_has_icon(latest or "", destination[1] if destination else "")
+            icon_frames.append(own_row_has_icon(body, destination[1], prefixes, checkout))
+    status = child.poll()
+    if status is None:
+        child.terminate()
+        child.wait(timeout=5)
+        status = "ran past the observation window"
+    final_icon = own_row_has_icon(latest or "", destination[1] if destination else "",
+                                 prefixes, checkout)
     return {
         "from": origin_name,
         "to": destination[1] if destination else None,
+        "nav_exit": status,
         "select_ms": select_ms,
         "paint_ms": paint_ms,
         "settle_ms": settle_ms,
@@ -480,17 +568,21 @@ def cmd_switch_latency(frame: Frame, args: argparse.Namespace) -> int:
         f"hops={args.hops} socket={frame.socket}",
         f"    started on window {home_index} ({home_name})",
     ]
+    prefixes, checkout = frame_icons(frame.state_home, frame.workspace_key)
+    lines.append(f"    row prefixes={len(prefixes)} checkout icons={len(checkout)} "
+                 "(from this frame's config, not hardcoded)")
     watch = CacheWatch(frame.cache) if args.sample else None
     if watch is not None:
         watch.start()
     results = []
     try:
         for _ in range(args.hops):
-            result = hop(frame, args.interpreter)
+            result = hop(frame, args.interpreter, prefixes, checkout)
             results.append(result)
             lines.append(
                 "    {from!r:>18} -> {to!r:<18} select={select} paint={paint} settle={settle}"
-                " repaints={repaints} blanks={blanks} icon={icon_settled}".format(
+                " repaints={repaints} blanks={blanks} icon={icon_settled}"
+                " nav={nav_exit}".format(
                     select=_ms(result["select_ms"]),
                     paint=_ms(result["paint_ms"]),
                     settle=_ms(result["settle_ms"]),
@@ -538,9 +630,19 @@ def wait_for_quiet(frame: Frame, pane: str, quiet: float = 0.6, limit: float = 8
     return last
 
 
-def send_and_time(frame: Frame, pane: str, baseline: str, limit: float = 5.0) -> float | None:
+def send_and_time(frame: Frame, pane: str, baseline: str, key: str = "Down",
+                  limit: float = 5.0) -> float | None:
+    """Time one keypress to the pane's first visible change.
+
+    `Down` by default, not `Up`: the sidebar clamps its cursor with
+    `max(0, cursor - 1)`, so on an arriving pane -- whose cursor starts at the top
+    -- `Up` is a no-op and a perfectly responsive sidebar reported the full
+    five-second NO RESPONSE. Found by Codex. Both are pure cursor movement in the
+    pane's own local state: no store write and no session action, and an unfocused
+    pane resets its cursor on its next tick anyway.
+    """
     started = time.monotonic()
-    frame.tmux(["send-keys", "-t", pane, "Up"])
+    frame.tmux(["send-keys", "-t", pane, key])
     while time.monotonic() - started < limit:
         if frame.body(pane, colour=True) != baseline:
             return (time.monotonic() - started) * 1000.0
@@ -561,32 +663,44 @@ def cmd_key_latency(frame: Frame, args: argparse.Namespace) -> int:
     number means one thing. Keypress-to-ready is composed from its measured parts
     in the plan instead, and labelled there as composed.
 
-    Only `Up` is sent -- pure cursor movement in the pane's own local state, no
-    store write and no session action. `Right` would focus an agent and `Enter`
-    would pick; neither is used.
+    Only a cursor key is sent (`Down` by default -- see `send_and_time` for why not
+    `Up`): pure movement in the pane's own local state, no store write and no
+    session action. `Right` would focus an agent and `Enter` would pick; neither is
+    used.
     """
     home_window = frame.current_window()[0]
     roles = frame.panes_by_role(args.window)
     sidebar = roles.get("sidebar")
     if not sidebar:
         raise SystemExit(f"window {args.window} has no sidebar pane")
+    # The departure window has to be a DIFFERENT one. When --window was already
+    # current, the trial selected it twice and nothing arrived, so the number was
+    # steady state wearing the arrival label. Found by Codex.
+    others = [index for index in frame.windows() if index != args.window]
+    if not others:
+        raise SystemExit("only one window in this frame -- there is no arrival to time")
+    depart = home_window if home_window != args.window else others[0]
     home_pane = frame.tmux(
         ["display-message", "-p", "-t", f"{frame.session}:{args.window}", "#{pane_id}"]
     ).strip()
 
     lines = [f"=== {stamp()} key-latency window={args.window} sidebar={sidebar} "
-             f"trials={args.trials}"]
+             f"depart_from={depart} key={args.key} trials={args.trials}"]
     arriving: list[float | None] = []
     steady: list[float | None] = []
     try:
         for _ in range(args.trials):
             # Leave, so arriving again costs what arriving costs.
-            frame.tmux(["select-window", "-t", f"{frame.session}:{home_window}"])
+            frame.tmux(["select-window", "-t", f"{frame.session}:{depart}"])
             time.sleep(0.8)
             frame.tmux(["select-window", "-t", f"{frame.session}:{args.window}"])
             frame.tmux(["select-pane", "-t", sidebar])
-            arriving.append(send_and_time(frame, sidebar, wait_for_quiet(frame, sidebar)))
-            steady.append(send_and_time(frame, sidebar, wait_for_quiet(frame, sidebar)))
+            arriving.append(
+                send_and_time(frame, sidebar, wait_for_quiet(frame, sidebar), args.key)
+            )
+            steady.append(
+                send_and_time(frame, sidebar, wait_for_quiet(frame, sidebar), args.key)
+            )
             time.sleep(0.3)
     finally:
         agent = roles.get("agent") or home_pane
@@ -643,19 +757,34 @@ def prove_interpreters(installed: str, landed: str, marker: str) -> str:
     worktree on `sys.path` and it measured the branch against itself -- reporting
     `git=0` for a release that forks 37 times per paint path.
     """
-    probe = f"import {marker}"
-    before = subprocess.run([installed, "-c", probe], capture_output=True, text=True,
-                            cwd=NEUTRAL)
-    after = subprocess.run([landed, "-c", probe], capture_output=True, text=True, cwd=NEUTRAL)
-    if before.returncode == 0:
+    def imports(interpreter: str, module: str) -> subprocess.CompletedProcess:
+        return subprocess.run([interpreter, "-c", f"import {module}"],
+                              capture_output=True, text=True, cwd=NEUTRAL)
+
+    # The package itself must import under BOTH, FIRST. Checking only the marker
+    # accepted an interpreter with no `hive_ide` at all as "the older release":
+    # every paint under it would fail instantly and be recorded as a fast,
+    # zero-git paint. Found by Codex reviewing this file.
+    for name, interpreter in (("installed", installed), ("landed", landed)):
+        package = imports(interpreter, "hive_ide")
+        if package.returncode != 0:
+            raise SystemExit(
+                f"the {name!r} interpreter ({interpreter}) cannot import hive_ide at all: "
+                f"{package.stderr.strip().splitlines()[-1] if package.stderr.strip() else '?'}"
+                " -- it is not a build of this package, so nothing measured under it "
+                "would mean anything"
+            )
+    if imports(installed, marker).returncode == 0:
         raise SystemExit(
             f"the 'installed' interpreter can already import {marker} -- it is not the "
             "older release, so the comparison would be the branch against itself"
         )
-    if after.returncode != 0:
+    landed_marker = imports(landed, marker)
+    if landed_marker.returncode != 0:
         raise SystemExit(f"the 'landed' interpreter cannot import {marker}: "
-                         f"{after.stderr.strip()}")
-    return f"    interpreters proven: {installed} lacks {marker}, {landed} has it"
+                         f"{landed_marker.stderr.strip()}")
+    return (f"    interpreters proven: both import hive_ide; {installed} lacks {marker}, "
+            f"{landed} has it")
 
 
 def set_cache(cache: Path, arm: str, saved: dict | None) -> None:
@@ -684,12 +813,16 @@ def cmd_switch_git(frame: Frame, args: argparse.Namespace) -> int:
     `select-window`. The shim can also SLEEP: the stalled-checkout arm, where a
     probe that never returns must not be able to delay a paint.
     """
-    shim = ROOT / "temp" / f"gitshim-{args.module}"
+    # Per RUN, not per module: two runs sharing one shim cleared each other's call
+    # log and one's cleanup removed the other's shim, and a shared backup file let
+    # one run restore its cache over another workspace's. Found by Codex.
+    scratch = ROOT / "temp" / f"framelab-{os.getpid()}"
+    shim = scratch / f"gitshim-{args.module}"
     cache = frame.cache
     saved = json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else None
     backup = None
     if cache.exists():
-        backup = ROOT / "temp" / "checkout-cache-backup.json"
+        backup = scratch / "checkout-cache-backup.json"
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(cache, backup)
 
@@ -700,6 +833,7 @@ def cmd_switch_git(frame: Frame, args: argparse.Namespace) -> int:
         f"session={session_id}",
         proof,
     ]
+    failures: list[str] = []
     try:
         for arm, sleep_seconds in (("warm", 0.0), ("cold", 0.0), ("expired", 0.0),
                                    ("cold", args.stall)):
@@ -721,16 +855,34 @@ def cmd_switch_git(frame: Frame, args: argparse.Namespace) -> int:
                         argv += ["--direction", "next"]
                     calls.write_text("", encoding="utf-8")
                     started = time.monotonic()
-                    subprocess.run(argv, capture_output=True, text=True, timeout=300,
-                                   cwd=NEUTRAL,
-                                   env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"})
-                    times.append((time.monotonic() - started) * 1000.0)
+                    done = subprocess.run(
+                        argv, capture_output=True, text=True, timeout=300, cwd=NEUTRAL,
+                        env=child_env(frame, {"PATH": f"{shim}:{os.environ['PATH']}"}),
+                    )
+                    elapsed = (time.monotonic() - started) * 1000.0
+                    if done.returncode != 0:
+                        # A paint that FAILED is fast and forks no git. Recording it
+                        # as a measurement is how an instrument reports an
+                        # improvement it never made. Found by Codex.
+                        failures.append(
+                            f"    {label:<24} {name:<10} PAINT FAILED exit="
+                            f"{done.returncode}: "
+                            + ((done.stderr or done.stdout).strip().splitlines() or ["?"])[-1]
+                        )
+                        continue
+                    times.append(elapsed)
                     counts.append(count_calls(calls))
                     time.sleep(0.3)
+                if not times:
+                    lines.append(f"    {label:<24} {name:<10} no measurement -- "
+                                 "every paint failed")
+                    continue
                 lines.append(
                     f"    {label:<24} {name:<10} "
                     f"paint={min(times):7.1f}/{sorted(times)[len(times) // 2]:7.1f}/"
                     f"{max(times):8.1f} ms (min/med/max)  git={counts}"
+                    + (f"   ({args.repeats - len(times)} FAILED)"
+                       if len(times) != args.repeats else "")
                 )
     finally:
         if backup is not None and backup.exists():
@@ -738,7 +890,8 @@ def cmd_switch_git(frame: Frame, args: argparse.Namespace) -> int:
             lines.append("    cache restored from backup")
         elif saved is None:
             cache.unlink(missing_ok=True)
-        shutil.rmtree(shim, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
+    lines.extend(failures)
     return report(lines, "switch-git-cost.log")
 
 
@@ -776,12 +929,13 @@ def cmd_tick_git(frame: Frame, args: argparse.Namespace) -> int:
     reports the SECOND call in the same process, which is what the old per-instance
     provider cache used to make cheap and what no cross-pane paint could ever reach.
     """
-    shim = ROOT / "temp" / "gitshim-tick"
+    scratch = ROOT / "temp" / f"framelab-{os.getpid()}"
+    shim = scratch / "gitshim-tick"
     calls = build_shim(shim)
     session_id = args.session_id or frame.session_id_of(frame.current_window()[0])
     lines = [f"=== {stamp()} tick-git (canonical_frame) session={session_id}",
              prove_interpreters(args.installed, args.landed, args.marker)]
-    environment = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"}
+    environment = child_env(frame, {"PATH": f"{shim}:{os.environ['PATH']}"})
     try:
         for name, interpreter in (("installed", args.installed), ("landed", args.landed)):
             result = subprocess.run(
@@ -799,7 +953,7 @@ def cmd_tick_git(frame: Frame, args: argparse.Namespace) -> int:
                 f"   second in the SAME process={float(second_ms):7.1f} ms git={second_git:>3}"
             )
     finally:
-        shutil.rmtree(shim, ignore_errors=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     return report(lines, "switch-git-cost.log")
 
 
@@ -821,7 +975,11 @@ def cmd_hooks(frame: Frame, args: argparse.Namespace) -> int:
     `restore` puts the saved strings back byte for byte, verifying it. Nothing else
     about the frame is touched.
     """
-    saved_path = ROOT / "temp" / f"hooks-saved-{frame.socket}.json"
+    # Keyed on socket AND session: `save`/`swap`/`restore` all target one session,
+    # so a socket-only name let saving session B overwrite A's backup, and
+    # restoring A then installed B's hooks and verified them against B's own text --
+    # reporting success for the wrong frame. Found by Codex.
+    saved_path = ROOT / "temp" / f"hooks-saved-{frame.socket}-{frame.session}.json"
 
     def live() -> dict[str, str]:
         found: dict[str, str] = {}
@@ -837,14 +995,28 @@ def cmd_hooks(frame: Frame, args: argparse.Namespace) -> int:
         if not hooks:
             raise SystemExit(f"no {HOOK} hooks found -- refusing to save nothing")
         saved_path.parent.mkdir(parents=True, exist_ok=True)
-        saved_path.write_text(json.dumps(hooks, indent=1), encoding="utf-8")
+        saved_path.write_text(
+            json.dumps({"socket": frame.socket, "session": frame.session, "hooks": hooks},
+                       indent=1),
+            encoding="utf-8",
+        )
         print(f"saved {len(hooks)} hook(s) to {saved_path}")
         for name in hooks:
             print(f"  {name}")
         return 0
 
+    def load() -> dict[str, str]:
+        document = json.loads(saved_path.read_text(encoding="utf-8"))
+        if document.get("socket") != frame.socket or document.get("session") != frame.session:
+            raise SystemExit(
+                f"{saved_path.name} holds hooks for {document.get('socket')}/"
+                f"{document.get('session')}, not {frame.socket}/{frame.session} -- "
+                "applying them would install another frame's hooks"
+            )
+        return document["hooks"]
+
     if args.action == "swap":
-        hooks = json.loads(saved_path.read_text(encoding="utf-8"))
+        hooks = load()
         for name, command in hooks.items():
             if args.installed not in command:
                 print(f"  {name}: no installed interpreter in it, left alone")
@@ -855,7 +1027,7 @@ def cmd_hooks(frame: Frame, args: argparse.Namespace) -> int:
         return 0
 
     if args.action == "restore":
-        hooks = json.loads(saved_path.read_text(encoding="utf-8"))
+        hooks = load()
         for name, command in hooks.items():
             frame.tmux(["set-hook", "-t", frame.session, name, command])
             print(f"  {name}: restored")
@@ -911,6 +1083,8 @@ def main(argv: list[str]) -> int:
     two = sub.add_parser("key-latency", help="keypress to first handled key")
     two.add_argument("--window", required=True)
     two.add_argument("--trials", type=int, default=5)
+    two.add_argument("--key", default="Down",
+                     help="the key to time; must be able to move THIS pane's cursor")
     two.set_defaults(run=cmd_key_latency)
 
     three = sub.add_parser("cache-sample", help="sample the live checkout cache")

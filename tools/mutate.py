@@ -47,6 +47,11 @@ identical in a results table and are opposites.
     killed    the gate went red — the behaviour is observed
     SURVIVED  the gate stayed green — the gate does not observe it
     ANCHOR    `old` did not match exactly once — the mutant never ran
+    NO GATE   the gate was not green on UNMUTATED source, or exited without a
+              verdict at all (usage error, nothing collected). Not a kill: a gate
+              that cannot pass cannot fail informatively either
+    LOST      the file changed while the gate ran, so the mutation was left in
+              place rather than restored over someone else's write
     retired   skipped deliberately, with its reason
 
 Exit status is 0 only when every mutant that ran was killed and nothing drifted.
@@ -65,8 +70,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run_gate(gate: str) -> bool:
-    """True when the gate is GREEN.
+#: pytest's own exits that mean "the gate did not run", not "the gate failed".
+#: 2 interrupted, 3 internal error, 4 usage error, 5 nothing collected.
+NOT_A_VERDICT = {2, 3, 4, 5}
+
+
+def run_gate(gate: str) -> int:
+    """The gate's exit status. 0 is green; see `NOT_A_VERDICT` for "never ran".
 
     Each run compiles into its OWN bytecode cache. A cached `.pyc` is validated
     against the source's mtime in WHOLE SECONDS plus its size, and a mutation that
@@ -77,7 +87,9 @@ def run_gate(gate: str) -> bool:
     for the defect it guarded had been declared observed on the strength of a
     FILTERED run, where the timing did not collide.
     """
-    with tempfile.TemporaryDirectory(dir=ROOT / "temp") as cache_dir:
+    scratch = ROOT / "temp"
+    scratch.mkdir(parents=True, exist_ok=True)   # gitignored, absent on a fresh clone
+    with tempfile.TemporaryDirectory(dir=scratch) as cache_dir:
         result = subprocess.run(
             [sys.executable, "-m", "pytest", "-q", "-p", "no:randomly", *gate.split()],
             cwd=ROOT,
@@ -85,7 +97,20 @@ def run_gate(gate: str) -> bool:
             text=True,
             env={**os.environ, "PYTHONPYCACHEPREFIX": cache_dir},
         )
-    return result.returncode == 0
+    return result.returncode
+
+
+def gate_is_green_unmutated(gate: str, seen: dict[str, int]) -> int:
+    """Run a gate against ORIGINAL source once, and remember the answer.
+
+    Without this, EVERY nonzero exit counted as a kill — so a mistyped selector,
+    an uninstalled pytest or one already-red test reported the whole set killed
+    and exited 0. A mutation runner that cannot fail is the exact defect it was
+    written to find, one level up. Found by Codex reviewing this file.
+    """
+    if gate not in seen:
+        seen[gate] = run_gate(gate)
+    return seen[gate]
 
 
 def main(argv: list[str]) -> int:
@@ -114,6 +139,8 @@ def main(argv: list[str]) -> int:
         f"selected={len(selected)} check_only={args.check}"
     ]
     anchors, killed, survived, retired = [], [], [], []
+    broken, clobbered = [], []
+    baselines: dict[str, int] = {}
     for entry in document.get("retired", ()):
         # Reported, never run: the live list no longer holds these. A retirement
         # whose reason is lost reads exactly like a mutant nobody wrote.
@@ -140,12 +167,37 @@ def main(argv: list[str]) -> int:
         if args.check:
             lines.append(f"ANCHORED {name}")
             continue
-        path.write_text(source.replace(mutant["old"], mutant["new"], 1), encoding="utf-8")
+        baseline = gate_is_green_unmutated(mutant_gate, baselines)
+        if baseline != 0:
+            broken.append(name)
+            lines.append(
+                f"NO GATE  {name}: `{mutant_gate}` exits {baseline} on UNMUTATED source"
+                + ("  (it never ran)" if baseline in NOT_A_VERDICT else "  (already red)")
+            )
+            continue
+
+        mutated = source.replace(mutant["old"], mutant["new"], 1)
+        path.write_text(mutated, encoding="utf-8")
         try:
-            green = run_gate(mutant_gate)
+            status = run_gate(mutant_gate)
         finally:
-            path.write_text(source, encoding="utf-8")
-        if green:
+            # Restore only what THIS run wrote. A second run in the same checkout
+            # would otherwise have its mutation reverted by this one's restore, or
+            # its restore would reinstate this one's — leaving production source
+            # mutated with both runs reporting success. Found by Codex.
+            current = path.read_text(encoding="utf-8")
+            if current == mutated:
+                path.write_text(source, encoding="utf-8")
+            else:
+                lines.append(
+                    f"LOST     {name}: {relative} changed under the gate and was LEFT "
+                    "ALONE — another run or an editor is writing it. Check it by hand."
+                )
+                clobbered.append(name)
+        if status in NOT_A_VERDICT:
+            broken.append(name)
+            lines.append(f"NO GATE  {name}: the gate exited {status} — it did not run")
+        elif status == 0:
             survived.append(name)
             lines.append(f"SURVIVED {name}  <-- the gate does not observe this")
         else:
@@ -154,7 +206,8 @@ def main(argv: list[str]) -> int:
 
     lines.append(
         f"--- killed={len(killed)} survived={len(survived)} "
-        f"anchor={len(anchors)} retired={len(retired)}"
+        f"anchor={len(anchors)} retired={len(retired)} "
+        f"no_gate={len(broken)} lost={len(clobbered)}"
     )
     report = "\n".join(lines)
     print(report)
@@ -162,7 +215,9 @@ def main(argv: list[str]) -> int:
     with log.open("a", encoding="utf-8") as handle:
         handle.write(report + "\n")
     print(f"log: {log}")
-    return 0 if not survived and not anchors else 1
+    # Exit 0 ONLY when everything that ran was killed, every anchor matched, every
+    # gate was green before it was broken, and nothing was written under us.
+    return 0 if not (survived or anchors or broken or clobbered) else 1
 
 
 if __name__ == "__main__":
