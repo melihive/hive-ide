@@ -185,3 +185,54 @@ def test_codex_an_archive_it_cannot_read_is_unknown_not_gone(home):
     _touch(archive / f"rollout-2025-09-23T15-47-13-{REF}.jsonl")
     with unreadable(archive):
         assert _codex() is None
+
+
+@only_as_a_user_who_cannot_read_it
+def test_claude_a_project_dir_that_denies_listing_still_answers_by_name(home):
+    """Review finding 1: the lookup is a stat of the exact filename, which is
+    what `claude` itself does — so a directory that permits access by name while
+    denying a listing still answers, and (the case that cannot be made on this
+    filesystem) a case-insensitive volume still resolves the id to its
+    transcript. Comparing names from a listing made both read as GONE."""
+    project = home / ".claude/projects" / SLUG
+    _touch(project / f"{REF}.jsonl")
+    os.chmod(project, 0o311)          # --x for the owner: traversable, unlistable
+    try:
+        assert _claude() is True
+    finally:
+        os.chmod(project, 0o700)
+
+
+@only_as_a_user_who_cannot_read_it
+def test_claude_an_unstattable_symlink_does_not_hide_a_readable_match(home):
+    """Review finding 2: `is_dir()` follows symlinks, and stat'ing one whose
+    target sits behind an unreadable parent RAISES — which aborted the whole
+    walk, so a transcript in a readable sibling went unseen and the probe
+    answered UNKNOWN (and for codex, skipped the archive check)."""
+    _touch(home / ".claude/projects/-work-elsewhere" / f"{REF}.jsonl")
+    hidden = home / "hidden"
+    (hidden / "project").mkdir(parents=True)
+    (home / ".claude/projects/link").symlink_to(hidden / "project")
+    with unreadable(hidden):
+        assert _claude() is True
+
+
+@only_as_a_user_who_cannot_read_it
+def test_claude_an_unstattable_symlink_with_no_match_is_unknown(home):
+    """The other half: with nothing to find, that link is a blind spot — the
+    probe must neither raise nor call it GONE."""
+    (home / ".claude/projects" / SLUG).mkdir(parents=True)
+    hidden = home / "hidden"
+    (hidden / "project").mkdir(parents=True)
+    (home / ".claude/projects/link").symlink_to(hidden / "project")
+    with unreadable(hidden):
+        assert _claude() is None
+
+
+def test_codex_a_rollout_without_a_timestamp_is_not_this_conversation(home):
+    """Review finding 4: in `rollout-<id>.jsonl` one hyphen satisfied both the
+    prefix and the suffix test, so the probe claimed EXISTS for a filename the
+    `rollout-*-<id>.jsonl` glob in `codex_origin` rejects. The two lookups now
+    use one pattern."""
+    _touch(home / f".codex/sessions/2026/09/22/rollout-{REF}.jsonl")
+    assert _codex() is False
