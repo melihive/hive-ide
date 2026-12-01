@@ -458,30 +458,27 @@ def test_wake_refuses_when_the_conversation_went_to_the_background(
     validated it, the launch resolves to `attach` — and an attach carries no
     argv, so the one-shot prompt is dropped while the command reports success.
 
-    The host appears from the SECOND read on. Since the launch command is now
-    selected once per launch, that read is `wake`'s own backgrounded check
-    rather than a later one inside the launch, so the refusal carries the named
-    reason instead of a generic launch failure. What is pinned is unchanged:
-    exit 1, nothing dispatched, the session still asleep with its prompt
-    unspent. The refusal that fires when the host appears at the FINAL
-    selection is pinned by the test below.
+    The host is already there when `wake` looks, so its OWN backgrounded check
+    is what refuses and the reason is named rather than a generic launch
+    failure. Written as the state it is rather than as "the Nth read of the
+    process table": the number of reads before wake's check is an implementation
+    detail, and when it changed this fixture silently stopped refusing at all
+    while still passing. The refusal that fires when the host appears only
+    AFTER wake's check is pinned by the test below.
+
+    What is pinned here: exit 1, nothing dispatched, the session still asleep
+    with its prompt unspent.
     """
     store, record = _session(tmp_path, "claude")
     _transcript(live_guard.projects, REFERENCE)
     _sleep(tmp_path, record)
     live_guard.calls.clear()
-    attach: list[str] = []
 
-    original = Frame._attach_argv  # bound classmethod, captured before the patch
-
-    def appears(driver, **kw):   # `rows`: one snapshot per launch
-        # Empty until wake has had its say, then the host exists.
-        if not attach:
-            attach.append("now")
-            return original(driver)
-        return ["claude", "attach", REFERENCE]
-
-    monkeypatch.setattr(Frame, "_attach_argv", staticmethod(appears))
+    monkeypatch.setattr(
+        Frame,
+        "_attach_argv",
+        staticmethod(lambda driver, **kw: ["claude", "attach", REFERENCE]),
+    )
 
     code, out = _wake(tmp_path, capsys, record["id"])
 
@@ -500,29 +497,31 @@ def test_a_background_host_appearing_late_cannot_eat_the_prompt(
     disagree — validation passed, the command became an attach, and the prompt
     went nowhere while `wake` reported success.
 
-    The host appears only for the LAST read — the selection the launch itself
-    makes, which is the read the earlier fixes could not see. The answer used to
-    be "never attach with a prompt", so the launch resumed instead: a SECOND
-    driver on a conversation whose host is live, which is the blank pane the
-    holder guard exists for, with the prompt delivered into it. It now REFUSES
-    there, which is what the plan's own task for this asked for, and the session
-    keeps both its sleep and its prompt. One selection per launch is what makes
-    the final read the deciding one.
+    The host appears only AFTER `wake`'s own check has passed, so it is the
+    launch's own selection that meets it — the read the earlier fixes could not
+    see. The answer used to be "never attach with a prompt", so the launch
+    resumed instead: a SECOND driver on a conversation whose host is live, which
+    is the blank pane the holder guard exists for, with the prompt delivered
+    into it. It now REFUSES there, which is what the plan's own task for this
+    asked for, and the session keeps both its sleep and its prompt.
+
+    Keyed on "has wake had its say yet", not on a total number of reads. Counted
+    from the other end, this fixture stopped firing the moment the reconcile
+    before wake's check stopped reading the process table — and a test that no
+    longer refuses anything still reported green.
     """
     store, record = _session(tmp_path, "claude")
     _transcript(live_guard.projects, REFERENCE)
     _sleep(tmp_path, record)
     live_guard.calls.clear()
-    reads: list[int] = []
+    wakes_check_done: list[int] = []
     original = Frame._attach_argv
 
     def late(driver, **kw):   # `rows`: one snapshot per launch
-        # Three reads on this path: `wake`'s own backgrounded check, the
-        # validation inside `prepare_agent_launch`, and finally the one that
-        # BUILDS the command. The host appears only for the last, which is the
-        # read the earlier fixes could not see.
-        reads.append(1)
-        if len(reads) <= 2:
+        # The first read is `wake`'s own backgrounded check and answers "no
+        # host"; every read after it is inside the launch, and finds one.
+        if not wakes_check_done:
+            wakes_check_done.append(1)
             return original(driver)
         return ["claude", "attach", REFERENCE]
 
@@ -545,3 +544,97 @@ def test_a_background_host_appearing_late_cannot_eat_the_prompt(
     asleep = store.find_session(record["id"])
     assert Frame._is_sleeping(asleep)
     assert "launch_prompt" not in asleep, "the prompt is unspent, not delivered"
+
+
+# -- the promise comes from the CLAIM, never from a leftover command ---------------
+
+
+def test_wake_refuses_a_released_conversation_its_argv_still_names(
+    tmp_path, capsys, live_guard
+):
+    """An empty modern slot is a conversation the session GAVE UP.
+
+    The reference in the argv outlives the claim by design — a status event moves
+    a session without re-rendering the command — so reading the promise off the
+    launch woke the session on a conversation it had released, and delivered the
+    prompt there. The transcript is live and nobody else holds it, so the only
+    thing saying no is the claim.
+    """
+    store, record = _session(tmp_path, "claude")
+    _transcript(live_guard.projects, REFERENCE)
+    AgentResumeState(record).forget("claude")
+    store.write("sessions", record["id"], record)
+    _sleep(tmp_path, record)
+    live_guard.calls.clear()
+    assert REFERENCE in store.find_session(record["id"])["driver"]["launch_argv"]
+
+    code, out = _wake(tmp_path, capsys, record["id"])
+
+    assert (code, out["reason"]) == (1, "no_conversation"), out
+    asleep = store.find_session(record["id"])
+    assert Frame._is_sleeping(asleep), "a refused wake leaves the session asleep"
+    assert "launch_prompt" not in asleep, "and its prompt unspent"
+    assert not live_guard.launches(), "nothing was started"
+
+
+def test_a_released_conversation_owned_elsewhere_is_still_no_conversation(
+    tmp_path, capsys, live_guard
+):
+    """The same refusal, with the released conversation now someone else's.
+
+    This is the ordering half. The owner and holder checks used to run in the
+    reconcile BEFORE the claim was read, so this exact session reported
+    `launch_failed` — a generic "something went wrong with the launch" for a
+    session that simply has no conversation to be woken on, while the real
+    answer, that it released it, was never reached.
+    """
+    store, record = _session(tmp_path, "claude")
+    _transcript(live_guard.projects, REFERENCE)
+    AgentResumeState(record).forget("claude")
+    store.write("sessions", record["id"], record)
+    taker = store.create_session(
+        name="TAKER",
+        working_dir=store.workspace_key,
+        source={"kind": "stable", "interpreter": sys.executable, "version": "test"},
+        driver=bundled_drivers()["claude"].resolve(
+            name="TAKER", working_dir=str(store.workspace_key),
+            conversation_reference=REFERENCE,
+        ),
+    )
+    assert AgentResumeState.session_reference(taker) == REFERENCE, "the premise"
+    _sleep(tmp_path, record)
+    live_guard.calls.clear()
+
+    code, out = _wake(tmp_path, capsys, record["id"])
+
+    assert (code, out["reason"]) == (1, "no_conversation"), out
+    assert Frame._is_sleeping(store.find_session(record["id"]))
+    assert not live_guard.launches()
+    assert AgentResumeState.session_reference(
+        store.find_session(taker["id"])
+    ) == REFERENCE, "and the session that does hold it keeps it"
+
+
+def test_a_record_with_no_agents_block_still_wakes_on_its_launch(
+    tmp_path, capsys, live_guard
+):
+    """The positive control, and the one case where the launch IS the claim.
+
+    A record written before per-driver references has never recorded a reference
+    anywhere else. Reading the promise from the claim must not strand it —
+    otherwise "refuse an empty slot" quietly becomes "refuse every old session",
+    which is the whole install.
+    """
+    store, record = _session(tmp_path, "claude")
+    _transcript(live_guard.projects, REFERENCE)
+    record.pop("agents", None)
+    store.write("sessions", record["id"], record)
+    _sleep(tmp_path, record)
+    live_guard.calls.clear()
+
+    code, out = _wake(tmp_path, capsys, record["id"])
+
+    assert (code, out.get("woke")) == (0, True), out
+    launched = " ".join(live_guard.launches())
+    assert f"--resume {REFERENCE}" in launched
+    assert PROMPT in launched, "and the prompt rode the launch it promised"

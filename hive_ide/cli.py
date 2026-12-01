@@ -551,17 +551,42 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
     problem = Frame.launch_prompt_problem(args.prompt, driver_id)
     if problem:
         raise _wake_outcome("bad_prompt", 2, problem)
-    # Reconcile FIRST, then read the driver the launch will actually use. The
-    # launch path reconciles anyway, and since a gone reference can now fall
-    # back to an older one rather than only being dropped, the reference checked
-    # here and the one launched could otherwise differ — and a fallback that
-    # resolves to an `attach` would silently drop this prompt while `wake`
-    # reported success.
-    Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)).prepare_agent_launch(record)
+    frame = Frame(
+        store,
+        socket=_socket(store, args.tmux_socket),
+        config_file=_config_file(args),
+    )
+    # Reconcile FIRST, then read what the session CLAIMS. The launch path
+    # reconciles anyway, and since a gone reference can now fall back to an
+    # older one rather than only being dropped, the reference checked here and
+    # the one launched could otherwise differ — and a fallback that resolves to
+    # an `attach` would silently drop this prompt while `wake` reported success.
+    #
+    # The reconcile is run on its own rather than through `prepare_agent_launch`,
+    # which also refuses an owned or held conversation. Those refusals belong
+    # after the claim is known: with a stale argv naming a conversation someone
+    # else is now on, the launch path raised first and `wake` reported `failed`
+    # for a session that simply has no conversation to be woken on.
+    try:
+        ConversationGuard(store, registry=frame.driver_registry()).check(
+            record, working_dir=frame.safe_working_dir(record), apply=True
+        )
+    except (HiveIdeError, OSError):
+        # The launch path reconciles again; a reconcile that could not run is
+        # not a refusal, and the checks below still have to happen.
+        pass
     record = store.find_session(record["id"]) or record
     driver = record.get("driver") or {}
-    if not AgentResumeState.reference_from_driver(driver):
-        # Nothing to resume: a launch here would start a NEW conversation.
+    driver_id = driver.get("id") or driver_id
+    # What the session is ON, never what its command still says. A leftover
+    # reference in an EMPTY modern slot is a conversation this session released,
+    # and promising it delivered the prompt into a chat the session had given up
+    # — taking the conversation back from whichever session had since attached
+    # it, on the strength of an argv. `session_reference` keeps the one case
+    # where the launch does speak: a record with no `agents` block at all.
+    promised = AgentResumeState.session_reference(record, driver_id)
+    if not promised:
+        # Nothing claimed: a launch here would start a NEW conversation.
         raise _wake_outcome("no_conversation", 1)
     handoff = record.get("handoff")
     if isinstance(handoff, dict) and handoff.get("target_driver_prompt"):
@@ -571,7 +596,6 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
         # A backgrounded conversation is attached, and an attach carries no prompt.
         raise _wake_outcome("conversation_backgrounded", 1)
 
-    frame = Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args))
     # The conversation this wake PROMISES. The launch path reconciles the record
     # once more, so a transcript deleted in between would have it start a fresh
     # conversation and deliver this prompt there while the command reported
@@ -579,7 +603,6 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
     # only the launch can refuse after the last reconcile; a mismatch comes back
     # as a failed launch, which puts the session back to sleep with its prompt
     # unspent.
-    validated = AgentResumeState.reference_from_driver(driver)
     slept = record.get("sleep")
     record["launch_prompt"] = args.prompt
     store.write("sessions", record["id"], record)
@@ -588,7 +611,7 @@ def _wake(args: argparse.Namespace) -> dict[str, Any]:
     frame.clear_sleep(record)
     record = store.find_session(record["id"]) or record
     try:
-        frame.wake_agent(record, expect_reference=validated)
+        frame.wake_agent(record, expect_reference=promised)
     except (HiveIdeError, OSError) as exc:
         current = store.find_session(record["id"])
         if current is not None:
