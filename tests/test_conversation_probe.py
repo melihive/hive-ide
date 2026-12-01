@@ -1,5 +1,7 @@
 """Three-state conversation checks: exists, confirmed gone, and unknown."""
 
+import contextlib
+import os
 from pathlib import Path
 
 import pytest
@@ -64,14 +66,15 @@ def test_claude_honours_claude_config_dir(home, monkeypatch):
     assert _claude() is True
 
 
-def test_claude_unreadable_store_is_unknown(home, monkeypatch):
-    (home / ".claude/projects").mkdir(parents=True)
-
-    def boom(*_args, **_kwargs):
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(Path, "glob", boom)
-    assert _claude() is None
+def test_claude_unreadable_store_is_unknown(home):
+    """No longer a monkeypatched `glob`: the store itself is unreadable, which
+    is the condition the probe has to survive, and a real one can be made."""
+    store = home / ".claude/projects"
+    store.mkdir(parents=True)
+    if os.geteuid() == 0:
+        pytest.skip("root can read a directory with mode 000")
+    with unreadable(store):
+        assert _claude() is None
 
 
 def test_codex_rollout_exists(home):
@@ -110,3 +113,75 @@ def test_drivers_without_a_probe_are_unknown(home):
     drivers = bundled_drivers()
     assert drivers["term"].conversation_exists(REF, WORKDIR) is None
     assert drivers["antigravity"].conversation_exists(REF, WORKDIR) is None
+
+
+# -- a probe that could not look everywhere answers UNKNOWN, never GONE ------------
+
+#: `Path.glob` reports an unreadable directory as an empty one: it yields nothing
+#: and raises nothing, and `Path.exists()` on a file inside one returns False.
+#: Measured here before the fix — so a transcript sitting in a project directory
+#: the probing user cannot open read as GONE, and GONE is the one answer that
+#: authorizes FORGETTING a session's conversation.
+only_as_a_user_who_cannot_read_it = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root can read a directory with mode 000"
+)
+
+
+@contextlib.contextmanager
+def unreadable(path: Path):
+    was = path.stat().st_mode
+    os.chmod(path, 0o000)
+    try:
+        yield
+    finally:
+        os.chmod(path, was)
+
+
+@only_as_a_user_who_cannot_read_it
+def test_claude_a_project_dir_it_cannot_read_is_unknown_not_gone(home):
+    _touch(home / ".claude/projects" / SLUG / f"{REF}.jsonl")
+    with unreadable(home / ".claude/projects" / SLUG):
+        assert _claude() is None
+
+
+@only_as_a_user_who_cannot_read_it
+def test_claude_a_readable_hit_beats_an_unreadable_sibling(home):
+    _touch(home / ".claude/projects/-work-elsewhere" / f"{REF}.jsonl")
+    (home / ".claude/projects" / SLUG).mkdir(parents=True)
+    with unreadable(home / ".claude/projects" / SLUG):
+        assert _claude() is True
+
+
+def test_claude_a_stray_file_in_the_store_is_not_a_blind_spot(home):
+    """The control for the one above: only a directory it could not LIST is a
+    blind spot. A file where a project directory would be is simply not one."""
+    _touch(home / ".claude/projects" / SLUG / "other.jsonl")
+    (home / ".claude/projects/stray.txt").write_text("", encoding="utf-8")
+    assert _claude() is False
+
+
+@only_as_a_user_who_cannot_read_it
+def test_codex_a_day_dir_it_cannot_read_is_unknown_not_gone(home):
+    day = home / ".codex/sessions/2026/09/22"
+    _touch(day / f"rollout-2026-09-22T13-38-52-{REF}.jsonl")
+    with unreadable(day):
+        assert _codex() is None
+
+
+@only_as_a_user_who_cannot_read_it
+def test_codex_a_month_dir_it_cannot_read_is_unknown_not_gone(home):
+    month = home / ".codex/sessions/2026/09"
+    _touch(month / f"22/rollout-2026-09-22T13-38-52-{REF}.jsonl")
+    with unreadable(month):
+        assert _codex() is None
+
+
+@only_as_a_user_who_cannot_read_it
+def test_codex_an_archive_it_cannot_read_is_unknown_not_gone(home):
+    """The archive decides between ARCHIVED-with-a-remedy and GONE, so being
+    unable to read it is the same kind of blindness."""
+    _touch(home / ".codex/sessions/2026/09/22/rollout-2026-09-22T13-38-52-other.jsonl")
+    archive = home / ".codex/archived_sessions"
+    _touch(archive / f"rollout-2025-09-23T15-47-13-{REF}.jsonl")
+    with unreadable(archive):
+        assert _codex() is None

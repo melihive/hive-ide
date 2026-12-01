@@ -25,6 +25,7 @@ from disk before anything is asserted.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -32,7 +33,7 @@ import pytest
 
 from hive_ide.agents import AgentResumeState
 from hive_ide.conversation import ConversationGuard, ConversationState
-from hive_ide.drivers import bundled_drivers
+from hive_ide.drivers import ConversationProbe, bundled_drivers
 from hive_ide.errors import HeldConversationError
 from hive_ide.frame import Frame
 from hive_ide.store import StateStore
@@ -933,3 +934,43 @@ def test_switch_driver_proceeds_when_the_target_could_not_take_the_conversation(
         "the disputed claim is preserved, not dropped, and not used"
     )
     assert X not in " ".join(saved["driver"]["launch_argv"])
+
+
+def test_a_store_it_could_not_fully_read_keeps_the_claim_and_the_history(
+    tmp_path, claude_store, monkeypatch
+):
+    """Phase 89 task 23: the probe's negative answer is what deletes a claim.
+
+    `Path.glob` reports a directory it cannot open as an EMPTY one — it yields
+    nothing and raises nothing — so a transcript sitting in an unreadable
+    project directory read as confirmed-gone, and a live conversation's
+    reference was deleted along with the history that could have brought it
+    back. `unknown-is-not-a-verdict` on the one probe whose negative answer is
+    destructive. Exercised as a user who cannot read the directory, through the
+    full repair rather than the predicate.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root can read a directory with mode 000")
+    store = StateStore(tmp_path / "state", tmp_path / "workspace")
+    (tmp_path / "workspace").mkdir(exist_ok=True)
+    record = _session(store, "A", X)
+    held = _transcript(claude_store, X)
+    agents = AgentResumeState(record)
+    agents.remember("claude", Y)
+    agents.remember("claude", X)   # Y is displaced into the history, X is the claim
+    store.write("sessions", record["id"], record)
+
+    repair = _repair(store, monkeypatch)
+    was = held.parent.stat().st_mode
+    os.chmod(held.parent, 0o000)
+    try:
+        assert ConversationProbe.claude(X).state == ConversationState.UNKNOWN
+        repair.repair(store.find_session(record["id"]))
+    finally:
+        os.chmod(held.parent, was)
+
+    fresh = store.find_session(record["id"])
+    state = AgentResumeState(fresh)
+    assert state.reference_for("claude") == X, "a blind probe forgot a claim"
+    assert Y in state.history_for("claude"), "the fallback history went with it"
+    assert X in fresh["driver"]["launch_argv"]

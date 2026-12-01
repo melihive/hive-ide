@@ -318,6 +318,64 @@ class ConversationProbe:
 
     UUID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
+    #: What a probe says when it could not see the whole store. GONE is the one
+    #: answer that authorizes FORGETTING a session's conversation, so it has to
+    #: mean "I looked everywhere and it is not there".
+    BLIND = "part of the transcript store could not be read"
+
+    @staticmethod
+    def _listing(path: Path) -> list[os.DirEntry[str]] | None:
+        """One directory's entries, or None when it could not be read.
+
+        `Path.glob` reports an unreadable directory as an EMPTY one: it yields
+        nothing and raises nothing, and `Path.exists()` on a file inside one
+        answers False. So a transcript in a project directory this user cannot
+        open read as confirmed-gone, and the reference was deleted — the exact
+        shape `unknown-is-not-a-verdict` warns about, on the one probe whose
+        negative answer is destructive.
+        """
+        try:
+            with os.scandir(path) as entries:
+                return list(entries)
+        except (FileNotFoundError, NotADirectoryError):
+            # Absent is not unreadable: a store with no archive directory, or a
+            # file where a directory would be, is empty — and reporting THAT as
+            # a blind spot would turn every ordinary miss into UNKNOWN and leave
+            # a deleted conversation's reference in place for ever.
+            return []
+        except OSError:
+            return None
+
+    @staticmethod
+    def _names_below(root: Path, depth: int) -> tuple[set[str], bool]:
+        """Entry names exactly `depth` directories under `root`, and whether any
+        directory on the way there could not be listed.
+
+        Replaces a `*/…` glob with the same walk made honest: every level is
+        listed explicitly, so a directory that cannot be read is a reported
+        blind spot rather than an absence. Only directories are descended, so a
+        stray file where a project directory would be is not a blind spot.
+        """
+        level = [root]
+        blind = False
+        for _ in range(depth):
+            below: list[Path] = []
+            for directory in level:
+                entries = ConversationProbe._listing(directory)
+                if entries is None:
+                    blind = True
+                    continue
+                below.extend(Path(entry.path) for entry in entries if entry.is_dir())
+            level = below
+        names: set[str] = set()
+        for directory in level:
+            entries = ConversationProbe._listing(directory)
+            if entries is None:
+                blind = True
+                continue
+            names.update(entry.name for entry in entries)
+        return names, blind
+
     @staticmethod
     def claude_root() -> Path:
         configured = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -335,8 +393,11 @@ class ConversationProbe:
         root = ConversationProbe.claude_root()
         if not root.is_dir():
             return unknown
-        if any(root.glob(f"*/{reference}.jsonl")):
+        names, blind = ConversationProbe._names_below(root, 1)
+        if f"{reference}.jsonl" in names:
             return ConversationStatus(ConversationState.EXISTS)
+        if blind:
+            return ConversationStatus(ConversationState.UNKNOWN, detail=ConversationProbe.BLIND)
         return ConversationStatus(ConversationState.GONE)
 
     @staticmethod
@@ -449,16 +510,28 @@ class ConversationProbe:
         sessions = root / "sessions"
         if not sessions.is_dir():
             return unknown
-        pattern = f"rollout-*-{reference}.jsonl"
-        if any(sessions.glob(f"*/*/*/{pattern}")):
+        def is_rollout(name: str) -> bool:
+            return name.startswith("rollout-") and name.endswith(f"-{reference}.jsonl")
+
+        # sessions/<year>/<month>/<day>/rollout-…-<id>.jsonl
+        live, blind = ConversationProbe._names_below(sessions, 3)
+        if any(is_rollout(name) for name in live):
             return ConversationStatus(ConversationState.EXISTS)
-        if any((root / "archived_sessions").glob(pattern)):
+        archived, archive_blind = ConversationProbe._names_below(
+            root / "archived_sessions", 0
+        )
+        if any(is_rollout(name) for name in archived):
             # Verified against codex-cli 0.157: resume refuses an archived
             # session until `codex unarchive <id>` restores it.
             return ConversationStatus(
                 ConversationState.ARCHIVED,
                 detail=f"run `codex unarchive {reference}` to resume it",
             )
+        if blind or archive_blind:
+            # The archive is what separates ARCHIVED-with-a-remedy from GONE, so
+            # not being able to read it is the same blindness as not being able
+            # to read the live tree.
+            return ConversationStatus(ConversationState.UNKNOWN, detail=ConversationProbe.BLIND)
         return ConversationStatus(ConversationState.GONE)
 
 
