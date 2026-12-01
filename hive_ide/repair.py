@@ -819,8 +819,33 @@ class SessionRepair:
                 driver_id=driver_id,
                 reference=reference,
                 exclude_session_id=record["id"],
+                scope=StateStore.SCOPE_LOCAL,
             )
             if owner is None:
+                # A rival in ANOTHER workspace is reported, never resolved.
+                # `mutation_lock` is per workspace while this scan is global, so
+                # two workspaces can each scan a conversation as free and claim
+                # it — and deleting the claim of whichever session is being
+                # repaired makes the survivor a function of repair order rather
+                # than of who claimed legitimately. There is no lock above the
+                # workspace to settle it with, and inventing one for a race
+                # nobody has hit is not this fix; what the user gets instead is
+                # the ambiguity, named, with both claims intact.
+                elsewhere = self.store.find_conversation_owner(
+                    driver_id=driver_id,
+                    reference=reference,
+                    exclude_session_id=record["id"],
+                    scope=StateStore.SCOPE_FOREIGN,
+                )
+                if elsewhere is not None:
+                    warnings.append(
+                        f"{driver_id} conversation {reference[:8]} is also "
+                        f"claimed by {elsewhere.get('name')} in workspace "
+                        f"{elsewhere.get('workspace_key')}; one of the two "
+                        "claims is wrong and nothing here can tell which, so "
+                        "both are left alone. Archive or switch the session "
+                        "that should not have it"
+                    )
                 continue
             agents_state.forget(driver_id)
             changed = True

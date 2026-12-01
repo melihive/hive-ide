@@ -39,6 +39,9 @@ from hive_ide.store import StateStore
 
 
 X = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"   # the conversation B ends up on
+LEGACY_REF = "cccccccc-3333-4333-8333-cccccccccccc"  # claimed by a launch alone
+X_STALE = "dddddddd-4444-4444-8444-dddddddddddd"     # named by an argv left behind
+MOVED_TO = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee"    # where that session actually went
 Y = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"   # A moves here, then it is deleted
 
 
@@ -645,16 +648,31 @@ def test_a_released_conversation_is_offered_for_adoption(tmp_path, claude_store)
     assert X in saved["driver"]["launch_argv"], "the stale argv still names it"
     assert store.find_conversation_owner(driver_id="claude", reference=X) is None
 
+    # A record from before per-driver references, where the launch IS the only
+    # claim there has ever been, and a session that MOVED while its argv stayed.
+    legacy = _session(store, "LEGACY", LEGACY_REF)
+    legacy.pop("agents", None)
+    store.write("sessions", legacy["id"], legacy)
+    moved = _session(store, "MOVER", X_STALE)
+    AgentResumeState(moved).remember("claude", MOVED_TO)
+    store.write("sessions", moved["id"], moved)
+
     references = ConversationAdopter(store, {}).existing_references(driver_id="claude")
     assert X not in references, (
         "the stored launch of a session that released this conversation hid it "
         "from adoption, while attach-conversation considered it free"
     )
     assert Y in references, "an archived wrapper's claim still counts"
+    assert LEGACY_REF in references, (
+        "a record with no agents block still speaks through its launch"
+    )
+    assert MOVED_TO in references and X_STALE not in references, (
+        "the conversation a session moved TO is the one that is wrapped"
+    )
 
 
 def test_a_rival_claim_in_another_workspace_is_reported_not_resolved(
-    tmp_path, claude_store
+    tmp_path, claude_store, monkeypatch
 ):
     """Two workspaces, one conversation, and no lock that spans them.
 
@@ -682,22 +700,121 @@ def test_a_rival_claim_in_another_workspace_is_reported_not_resolved(
     their_record = _session(their_store, "THEIRS", X)
     my_record = _session(my_store, "MINE", X)
 
-    actions: list[str] = []
-    warnings: list[str] = []
-    SessionRepair(
-        my_store, Frame(my_store, socket="sock")
-    )._remove_duplicate_conversation_refs(my_record, actions, warnings, apply=True)
+    # Repaired from BOTH sides, in both orders: whichever workspace runs first
+    # used to win, so a test that only ever repairs one of them cannot tell the
+    # fix from the fault.
+    _transcript(claude_store, X)
+    for store, record in (
+        (my_store, my_record),
+        (their_store, their_record),
+        (my_store, my_record),
+    ):
+        result = _repair(store, monkeypatch).repair(
+            store.find_session(record["id"]), apply=True
+        )
+        assert any(
+            "is also claimed by" in warning for warning in result["warnings"]
+        ), "the ambiguity has to be reported on every pass from either side"
+        assert not any(
+            "removed duplicate" in action for action in result["actions"]
+        ), "nothing was resolved, so nothing may be reported as done"
 
-    assert my_store.find_session(my_record["id"])["agents"]["resume_ids"] == {
-        "claude": X
-    }, "my own claim was deleted because another WORKSPACE also claims it"
-    assert their_store.find_session(their_record["id"])["agents"]["resume_ids"] == {
-        "claude": X
-    }, "the other workspace's claim must not be touched either"
-    assert any("THEIRS" in warning for warning in warnings), (
-        "the ambiguity has to be reported, naming the other session"
+    mine = my_store.find_session(my_record["id"])
+    theirs = their_store.find_session(their_record["id"])
+    assert mine["agents"]["resume_ids"] == {"claude": X}, (
+        "my own claim was deleted because another WORKSPACE also claims it"
     )
-    assert actions == [], "nothing was resolved, so nothing is reported as done"
+    assert theirs["agents"]["resume_ids"] == {"claude": X}, (
+        "the other workspace's claim must not be touched either"
+    )
+    warning = next(
+        w
+        for w in _repair(my_store, monkeypatch)
+        .repair(mine, apply=False)["warnings"]
+        if "is also claimed by" in w
+    )
+    assert "THEIRS" in warning and str(theirs["workspace_key"]) in warning, (
+        "the report has to name the rival session AND where it lives, or the "
+        "user cannot go and resolve it"
+    )
+
+
+def test_switch_driver_refuses_a_conversation_claimed_in_another_workspace(
+    tmp_path, claude_store, capsys
+):
+    """The sixth path to the same deletion, found by the design review.
+
+    `switch-driver` resolves the target driver's parked claim through the same
+    global owner scan and forgot it on any hit — so a claim the repair sweep had
+    just preserved disappeared on the next switch, and the switch that was asked
+    to resume that conversation started a fresh one instead.
+    """
+    from hive_ide.cli import main
+
+    state = tmp_path / "state"
+    mine = tmp_path / "mine"
+    theirs = tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    my_store = StateStore(state, mine)
+    their_store = StateStore(state, theirs)
+
+    record = _session(my_store, "MINE", None)
+    AgentResumeState(record).remember("codex", X)
+    my_store.write("sessions", record["id"], record)
+    theirs_record = _session(their_store, "THEIRS", None)
+    AgentResumeState(theirs_record).remember("codex", X)
+    their_store.write("sessions", theirs_record["id"], theirs_record)
+
+    code = main([
+        "--state-home", str(state),
+        "--workspace-key", str(mine),
+        "switch-driver",
+        f"--session-id={record['id']}",
+        "--driver=codex",
+    ])
+
+    assert code != 0
+    error = capsys.readouterr().err
+    assert "THEIRS" in error and "also claimed" in error
+    saved = my_store.find_session(record["id"])
+    assert saved["agents"]["resume_ids"]["codex"] == X, "the claim survives"
+    assert saved["driver"]["id"] == "claude", "and nothing was switched"
+
+
+def test_restore_refuses_to_create_a_second_claim_on_one_conversation(
+    tmp_path, claude_store, capsys
+):
+    """Archive -> attach elsewhere -> restore, inside ONE workspace.
+
+    Every step is serialized by the same lock, so the lock proves nothing about
+    which session legitimately holds the conversation at the end. The restore is
+    the moment that creates the ambiguity, and the only moment where the user
+    still has both halves in view — so it is refused there rather than resolved
+    later by whichever session repair happens to visit.
+    """
+    from hive_ide.cli import main
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    _transcript(claude_store, X)
+
+    archived = _session(store, "AWAY", X)
+    store.archive_session(archived["id"])
+    taker = _session(store, "TAKER", None)
+    base = ["--state-home", str(store.home), "--workspace-key", store.workspace_key]
+    assert main([*base, "attach-conversation", f"--session-id={taker['id']}",
+                 "--driver=claude", f"--reference={X}"]) == 0
+    capsys.readouterr()
+
+    assert main([*base, "resume", f"--session-id={archived['id']}"]) != 0
+
+    error = capsys.readouterr().err
+    assert "TAKER" in error and "two sessions claiming it" in error
+    assert store.read("archive", archived["id"]) is not None, "still archived"
+    assert store.find_session(archived["id"]) is None
+    assert store.find_session(taker["id"])["agents"]["resume_ids"] == {"claude": X}
 
 
 def test_the_first_write_does_not_claim_what_its_command_cannot_reach(

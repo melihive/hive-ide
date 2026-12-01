@@ -418,9 +418,52 @@ def cmd_archive(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _refuse_restore_onto_a_claimed_conversation(
+    store: StateStore, session_id: str
+) -> None:
+    """Restoring must not create an ambiguity nothing can resolve.
+
+    An archived wrapper keeps its claims, which is deliberate — archiving is not
+    releasing, and the conversation is still that session's when it comes back.
+    But while it was away another session may legitimately have attached the
+    conversation, and then the restore writes a second populated claim on it.
+
+    Nothing downstream can settle that. Both records are serialized by one lock,
+    so neither is evidence of order, and the repair sweep then deletes whichever
+    session it is run on. So it is refused at the one moment where the user still
+    has both halves in view, with the conversation and the holder named.
+
+    A read-only check on a command that has not written anything yet, so the
+    whole-state-home scan is the right one: a live owner in any workspace is a
+    conflict, exactly as it is for an attach.
+    """
+    record = store.read("archive", session_id)
+    if record is None:
+        return
+    agents = (record.get("agents") or {}).get("resume_ids")
+    for driver_id, reference in (agents or {}).items():
+        if not isinstance(driver_id, str) or not isinstance(reference, str):
+            continue
+        owner = store.find_conversation_owner(
+            driver_id=driver_id,
+            reference=reference,
+            exclude_session_id=session_id,
+        )
+        if owner is not None:
+            raise UsageError(
+                f"Session {record.get('name')!r} still claims {driver_id} "
+                f"conversation {reference!r}, which session "
+                f"{owner.get('name')!r} is now on. Restoring would leave two "
+                "sessions claiming it and nothing able to say which is right. "
+                f"Detach it from {owner.get('name')!r} first, or leave this "
+                "session archived."
+            )
+
+
 def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     store, _ = _context(args)
     _refresh_workspace_sources(store)
+    _refuse_restore_onto_a_claimed_conversation(store, args.session_id)
     record = store.resume_session(args.session_id)
     frame = Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args))
     frame.ensure(record)
@@ -1173,8 +1216,28 @@ def _available_switch_reference(
         driver_id=driver_id,
         reference=reference,
         exclude_session_id=record["id"],
+        scope=StateStore.SCOPE_LOCAL,
     )
     if owner is None:
+        elsewhere = store.find_conversation_owner(
+            driver_id=driver_id,
+            reference=reference,
+            exclude_session_id=record["id"],
+            scope=StateStore.SCOPE_FOREIGN,
+        )
+        if elsewhere is not None:
+            # The same cross-workspace ambiguity the repair sweep reports, and
+            # the same reasoning — except that here `forget` ran before anything
+            # else, so a claim the sweep had deliberately preserved disappeared
+            # on the next switch. Refused rather than quietly started fresh: a
+            # switch that silently drops the conversation it was asked to resume
+            # has done something other than what it said.
+            raise UsageError(
+                f"Driver {driver_id!r} conversation {reference!r} is also "
+                f"claimed by session {elsewhere.get('name')!r} in workspace "
+                f"{elsewhere.get('workspace_key')!r}. Nothing was switched; "
+                "archive or switch whichever session should not hold it."
+            )
         return reference
     agents.forget(driver_id)
     return None
