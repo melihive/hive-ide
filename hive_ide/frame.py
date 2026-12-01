@@ -2783,7 +2783,12 @@ class Frame:
         )
         if result.returncode != 0:
             raise HiveIdeError(result.stderr.strip() or "Could not reopen the agent pane.")
-        if selected.carries_a_prompt() and self._launch_failure(pane_id) is None:
+        self._forget_launch_looks()
+        if (
+            selected.carries_a_prompt()
+            and self._delivered_inputs(record)
+            and self._launch_failure(pane_id) is None
+        ):
             # What the launched command carried is spent; an attach carried
             # nothing, and its prompt stays pending for the next real launch.
             #
@@ -2792,9 +2797,11 @@ class Frame:
             # printed exit 127 while this cleared the one instruction the launch
             # was for — and repair comes through here for an exited driver pane,
             # so fixing the executable and retrying had nothing left to deliver.
-            # The observation costs a settle wait, which is why it is asked only
-            # for a launch that actually carries an input: a frame full of
-            # ordinary resumes carries none and pays nothing. Not a refusal —
+            # The observation costs a settle wait, which is why it is asked
+            # only when the RECORD has an undelivered input. `carries_a_prompt`
+            # is a property of the command — true for every ordinary resume —
+            # so asking on that alone made every respawn and every immediate
+            # build wait two seconds for nothing. Not a refusal —
             # the pane was respawned either way, and the caller that needs the
             # failure raised still calls `_confirm_agent_launch`.
             self._clear_consumed_handoff(record)
@@ -2854,6 +2861,17 @@ class Frame:
     LAUNCH_POLL_SECONDS = 0.2
     LAUNCH_FAILED_MARKER = "hive-ide: driver command failed with exit"
 
+    #: What this frame's last look at a just-launched pane found, as
+    #: (pane, failure). Dropped by `_forget_launch_looks` the moment this frame
+    #: launches anything again, so it can only ever answer for the launch it was
+    #: made about. One launch is observed ONCE — see `_launch_failure`.
+    _launch_looked_at: tuple[str, str | None] | None = None
+
+    def _forget_launch_looks(self) -> None:
+        """Called by every launch site right after tmux has started something:
+        what was known about that pane was about the PREVIOUS launch."""
+        self._launch_looked_at = None
+
     def _launch_failure(self, pane_id: str | None) -> str | None:
         """What `pane_id` says about the driver just launched there, or None.
 
@@ -2865,27 +2883,53 @@ class Frame:
         `LAUNCH_SETTLE_SECONDS`, and a pane tmux will not describe is not
         evidence of failure, so it never reports one on a guess — which makes
         None "nothing refutes this launch", not "the driver is up".
+
+        The marker must OPEN its line: the launcher prints it with `printf` on a
+        line of its own, while a handoff banner prints the session's active task
+        into the same pane — so matching it anywhere in a line let an
+        instruction that quotes the diagnostic read as the diagnostic, and a
+        launch that had in fact delivered it kept it for a second delivery.
+
+        Observed once per launch: the verdict is remembered for the pane and
+        thrown away by `_forget_launch_looks` as soon as this frame launches
+        anything again, so a later launch in the same pane is a new question.
+        Two looks at one launch can honestly disagree — the failed driver execs
+        a shell, and a pane cleared or scrolled in between reads as healthy —
+        and then the caller that spends the one-shot input and the caller that
+        reports the launch answer differently about the same launch. The first
+        look decides for both.
         """
         if not pane_id:
             return None
+        if self._launch_looked_at is not None:
+            looked_at, remembered = self._launch_looked_at
+            if looked_at == pane_id:
+                return remembered
+        failure: str | None = None
         deadline = time.monotonic() + self.LAUNCH_SETTLE_SECONDS
-        while True:
+        while failure is None:
             state = self.tmux(
                 ["display-message", "-p", "-t", pane_id, "#{pane_dead}\t#{pane_dead_status}"],
                 timeout=1,
             )
             dead, _, status = state.stdout.strip().partition("\t")
             if state.returncode == 0 and dead.strip() == "1":
-                return f"The agent exited at launch (status {status.strip() or '?'})."
+                failure = f"The agent exited at launch (status {status.strip() or '?'})."
+                break
             shown = self.tmux(["capture-pane", "-p", "-J", "-t", pane_id], timeout=1)
             if shown.returncode == 0:
                 for line in shown.stdout.splitlines():
-                    if self.LAUNCH_FAILED_MARKER in line:
+                    if line.strip().startswith(self.LAUNCH_FAILED_MARKER):
                         hint = " (127: the driver was not found on the launch PATH)" if line.strip().endswith(" 127") else ""
-                        return f"The agent exited at launch: {line.strip()}{hint}."
+                        failure = f"The agent exited at launch: {line.strip()}{hint}."
+                        break
+            if failure is not None:
+                break
             if time.monotonic() >= deadline:
-                return None
+                break
             time.sleep(self.LAUNCH_POLL_SECONDS)
+        self._launch_looked_at = (pane_id, failure)
+        return failure
 
     def _confirm_agent_launch(self, pane_id: str | None) -> None:
         """Raise when the driver just launched in `pane_id` exits at once."""
@@ -3521,6 +3565,8 @@ class Frame:
                 raise HiveIdeError(
                     result.stderr.strip() or f"Could not split window {record['name']}."
                 )
+            if role == "agent":
+                self._forget_launch_looks()
         self._tag(target, record)
         self._apply_columns(target)
         self.tmux(["select-pane", "-t", f"{target}.0"])
@@ -3542,8 +3588,12 @@ class Frame:
             # waiting out the stagger here would serialize the frame it exists
             # to keep responsive — so a delayed launch spends its input on
             # tmux's acceptance exactly as before.
-            refuted = launch_delay <= 0 and self._launch_failure(
-                (self._role_panes_in_window(target) or {}).get("agent")
+            refuted = (
+                launch_delay <= 0
+                and self._delivered_inputs(record)
+                and self._launch_failure(
+                    (self._role_panes_in_window(target) or {}).get("agent")
+                )
             )
             if not refuted:
                 self._clear_consumed_handoff(record)

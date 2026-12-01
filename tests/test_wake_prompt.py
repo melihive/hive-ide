@@ -792,3 +792,89 @@ def test_nothing_outside_the_launch_spends_what_the_launch_kept(tmp_path, tmux):
         frame.wake_agent(record)
     assert "exited at launch" in str(failure.value)
     assert store.find_session(record["id"])["launch_prompt"] == PROMPT
+
+
+def test_a_launch_with_nothing_pending_is_not_watched_at_all(tmp_path, tmux):
+    """Review finding 3: `carries_a_prompt()` is a property of the COMMAND —
+    true for every ordinary resume — so asking it alone made every respawn and
+    every immediate build wait out the settle for nothing. The question is
+    whether the RECORD has an undelivered input."""
+    store, record = _session(tmp_path, "claude")   # no prompt on the record
+    frame = Frame(store, socket="sock")
+
+    assert frame.respawn_agent(record, "%2") is True
+    assert not [c for c in tmux.calls if c[0] == "capture-pane"], tmux.calls
+
+    tmux.calls.clear()
+    frame.build(store.find_session(record["id"]))
+    assert not [c for c in tmux.calls if c[0] == "capture-pane"], tmux.calls
+
+
+def test_an_instruction_that_quotes_the_diagnostic_is_not_the_diagnostic(
+    tmp_path, tmux
+):
+    """Review finding 1: the launcher prints a handoff's active task into the
+    same pane, so matching the marker anywhere in a line let an instruction
+    quoting it read as a failed launch — and a launch that HAD delivered the
+    instruction kept it for a second delivery. The real marker opens its line.
+    """
+    store, record = _prompted(tmp_path)
+    frame = Frame(store, socket="sock")
+    tmux.pane_output = (
+        f"- active task: explain why '{Frame.LAUNCH_FAILED_MARKER} 127' appears\n$ "
+    )
+
+    assert frame.respawn_agent(record, "%2") is True
+    assert "launch_prompt" not in store.find_session(record["id"])
+
+
+def test_one_launch_is_observed_once_and_both_callers_get_that_answer(
+    tmp_path, tmux
+):
+    """Review finding 2: `respawn_agent` saw the failure and kept the prompt,
+    then `wake_agent` looked again — and a pane the fallback shell had cleared
+    in between read as healthy, so the wake reported `respawned` while the
+    instruction sat queued for a later launch to deliver. The first look decides
+    for both."""
+    store, record = _prompted(tmp_path)
+    frame = Frame(store, socket="sock")
+    tmux.exists = True
+    tmux.windows[record["id"]] = "@4"
+    tmux.pane_output = f"{Frame.LAUNCH_FAILED_MARKER} 127"
+    cleared: list[str] = []
+
+    def clear_the_pane_after_the_first_look(_frame, args, **kwargs):
+        if args and args[0] == "capture-pane":
+            cleared.append("looked")
+            if len(cleared) > 1:
+                tmux.pane_output = "$ "
+        return tmux(_frame, args, **kwargs)
+
+    monkeypatched = Frame.tmux
+    try:
+        Frame.tmux = clear_the_pane_after_the_first_look
+        with pytest.raises(Exception) as failure:
+            frame.wake_agent(record)
+    finally:
+        Frame.tmux = monkeypatched
+    assert "exited at launch" in str(failure.value)
+    assert store.find_session(record["id"])["launch_prompt"] == PROMPT
+
+
+def test_a_build_does_not_inherit_what_was_known_about_an_earlier_launch(
+    tmp_path, tmux
+):
+    """The other half of forgetting: tmux reuses pane ids, so one frame can
+    respawn `%2`, see that launch fail, and later build a window whose agent
+    pane is `%2` again. Carrying the old verdict into the new launch would keep
+    an input the new driver had in fact been given."""
+    store, record = _prompted(tmp_path)
+    frame = Frame(store, socket="sock")
+    tmux.pane_output = f"{Frame.LAUNCH_FAILED_MARKER} 127"
+    assert frame.respawn_agent(record, "%2") is True
+    assert store.find_session(record["id"])["launch_prompt"] == PROMPT
+
+    # The driver is fixed; the build is a new launch, in a pane with the old id.
+    tmux.pane_output = ""
+    frame.build(store.find_session(record["id"]))
+    assert "launch_prompt" not in store.find_session(record["id"])
