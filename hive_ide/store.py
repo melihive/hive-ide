@@ -16,6 +16,7 @@ from typing import Any, Iterator
 
 from . import SCHEMA_VERSION
 from .agents import AgentResumeState
+from .drivers import LAUNCH_RESUME, rendered_destination
 from .errors import SchemaVersionError, StateError, UsageError
 from .paths import workspace_hash
 
@@ -529,10 +530,17 @@ class StateStore:
         # claim, and it is made here rather than left to a side effect of
         # constructing `AgentResumeState` — which no longer fills an empty slot,
         # precisely so that nothing else can acquire a conversation by accident.
-        adopted = AgentResumeState.reference_from_driver(
-            driver if isinstance(driver, dict) else {}
-        )
-        if isinstance(driver_id, str) and driver_id and adopted:
+        #
+        # The REFERENCE alone is not enough to claim on, though: it is metadata,
+        # and metadata is not a destination. A driver that cannot resume renders
+        # a fresh command while still carrying the reference, and a wrapper whose
+        # resume command already names a conversation of its own lands on that
+        # one — so claiming either would mint a session holding a conversation it
+        # can never open, and refuse that conversation to every session that can.
+        # The same question the guard asks before adopting a survivor, asked here
+        # of the command actually being stored.
+        kind, adopted = rendered_destination(driver if isinstance(driver, dict) else {})
+        if isinstance(driver_id, str) and driver_id and kind == LAUNCH_RESUME and adopted:
             agents.remember(driver_id, adopted)
         self.write("sessions", record["id"], record)
         return record

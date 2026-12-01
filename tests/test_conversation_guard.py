@@ -1365,3 +1365,130 @@ def test_a_launch_this_installation_cannot_render_is_left_alone_with_a_warning(
     updated = store.find_session(record["id"])
     assert updated["driver"]["launch_argv"][0] == "/custom/claude"
     assert "--house-flag" in updated["driver"]["launch_argv"]
+
+
+# -- a claim needs a command that would really resume it ----------------------------
+
+
+def _config(tmp_path: Path, drivers: dict) -> Path:
+    path = tmp_path / "hive-ide.json"
+    path.write_text(json.dumps({"drivers": drivers}), encoding="utf-8")
+    return path
+
+
+def test_attach_refuses_a_driver_whose_command_cannot_resume(tmp_path, stores, capsys):
+    """The user naming a conversation is authority; it is not a destination.
+
+    A driver that declares no resume strategy renders the plain executable and
+    carries the reference only as metadata. Attaching used to write the claim
+    and that command — so the session held a conversation it could never open,
+    and every session that COULD open it was refused it from then on.
+
+    The conversation here is free and its transcript is on disk, so the probe
+    and the owner check both pass: the only thing standing in the way is the
+    command, which is the point.
+    """
+    store, record, _workspace = _session(tmp_path, reference=None)
+    _transcript(stores["claude"])
+    config = _config(tmp_path, {"claude": {
+        "command": ["claude"], "resume_strategy": "none",
+        "conversation_probe": "claude",
+    }})
+    before = store.find_session(record["id"])["driver"]["launch_argv"]
+
+    code = main([
+        "--state-home", str(store.home),
+        "--workspace-key", store.workspace_key,
+        f"--config={config}",
+        "attach-conversation",
+        f"--session-id={record['id']}",
+        "--driver=claude",
+        f"--reference={REF}",
+    ])
+
+    assert code != 0
+    assert "cannot resume conversation" in capsys.readouterr().err
+    saved = store.find_session(record["id"])
+    assert saved["agents"]["resume_ids"] == {}
+    assert saved["driver"]["launch_argv"] == before
+
+
+def test_attach_without_a_driver_does_not_replace_a_wrapper_launch(
+    tmp_path, stores, capsys
+):
+    """Attaching a conversation must not switch the session's driver as well.
+
+    With no `--driver` the driver comes off the record, and the record here was
+    launched from a wrapper this process knows nothing about. Re-rendering is how
+    `/custom/claude --house-flag` becomes a bare `claude` — the substitution the
+    guard and the refresh both refuse, reached through a command that is not
+    about the launch at all. Naming the driver asks for it deliberately.
+    """
+    registry = _wrapper_registry()
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="S", working_dir=workspace, source=_source(),
+        driver=registry.get("claude").resolve(
+            name="S", working_dir=str(workspace), conversation_reference=None
+        ),
+    )
+    _transcript(stores["claude"])
+    argv = ["--state-home", str(store.home), "--workspace-key", store.workspace_key,
+            "attach-conversation", f"--session-id={record['id']}", f"--reference={REF}"]
+
+    assert main(argv) != 0
+    assert "does not generate" in capsys.readouterr().err
+    saved = store.find_session(record["id"])
+    assert saved["agents"]["resume_ids"] == {}
+    assert saved["driver"]["launch_argv"][0] == "/custom/claude"
+
+    assert main([*argv, "--driver=claude"]) == 0
+    capsys.readouterr()
+    replaced = store.find_session(record["id"])
+    assert replaced["agents"]["resume_ids"] == {"claude": REF}
+    assert replaced["driver"]["launch_argv"][0] == "claude", (
+        "asked for by name, the driver change is the user's decision"
+    )
+
+
+def test_adopting_a_conversation_a_driver_cannot_resume_creates_nothing(
+    tmp_path, capsys, monkeypatch
+):
+    """The other entry point to the same write, and it must leave no session.
+
+    `adopt` renders the launch against the conversation it found and persists
+    both together. A driver that cannot resume produced a wrapper session on a
+    fresh chat, named after a conversation it was not on.
+    """
+    home = tmp_path / "home"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    project = home / ".claude" / "projects" / (
+        "-" + "-".join(workspace.resolve().parts[1:])
+    )
+    project.mkdir(parents=True)
+    (project / f"{REF}.jsonl").write_text(
+        json.dumps(
+            {"sessionId": REF, "timestamp": "2026-07-28T10:00:00.000Z",
+             "type": "assistant"}
+        ) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    config = _config(tmp_path, {"claude": {
+        "command": ["claude"], "resume_strategy": "none",
+    }})
+
+    code = main([
+        "--state-home", str(state),
+        "--workspace-key", str(workspace),
+        f"--config={config}",
+        "adopt", "--driver=claude", "--limit=1",
+    ])
+
+    assert code != 0
+    assert "cannot resume conversation" in capsys.readouterr().err
+    assert StateStore(state, workspace).list("sessions") == []

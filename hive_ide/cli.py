@@ -20,7 +20,12 @@ from .holders import ConversationHolders
 from .launch_gate import PROCESS_MARKER as LAUNCH_GATE_MARKER
 from .config import durable_socket_tmpdir, configured_registry, load_config, normalized_snapshot
 from .conversation import ConversationGuard
-from .drivers import ConversationState
+from .drivers import (
+    LAUNCH_FRESH,
+    LAUNCH_RESUME,
+    ConversationState,
+    rendered_destination,
+)
 from .errors import CommandOutcome, HiveIdeError, UsageError
 from . import terminal
 from .environments import EnvironmentManager
@@ -245,6 +250,24 @@ def _create_adopted_session(
         working_dir=conversation.working_dir,
         conversation_reference=conversation.reference,
     )
+    # THIS rendering, the one about to be stored, has to be the one that lands on
+    # the conversation being adopted. Checked here rather than from the driver's
+    # declaration: a wrapper whose resume command already names a conversation of
+    # its own, or one that cannot resume at all, would otherwise mint a session
+    # claiming a conversation it can never open — and that claim then refuses
+    # every other session the conversation as well.
+    kind, destination = rendered_destination(resolved)
+    if (kind, destination) != (LAUNCH_RESUME, conversation.reference):
+        raise UsageError(
+            f"Driver {conversation.driver_id!r} cannot resume conversation "
+            f"{conversation.reference!r}: the command it renders would "
+            + (
+                "start a new conversation instead"
+                if kind == LAUNCH_FRESH
+                else "land somewhere this installation cannot establish"
+            )
+            + ". Nothing was created."
+        )
     record = store.create_session(
         name=session_name,
         working_dir=conversation.working_dir,
@@ -829,14 +852,46 @@ def cmd_attach_conversation(args: argparse.Namespace) -> dict[str, Any]:
             f"Driver {driver_id!r} conversation {args.reference!r} is archived; "
             f"{status.detail}."
         )
-    agents = AgentResumeState(record)
-    agents.remember(driver_id, args.reference)
-    agents.mark_active(driver_id)
-    record["driver"] = driver.resolve(
+    resolved = driver.resolve(
         name=record["name"],
         working_dir=record["working_dir"],
         conversation_reference=args.reference,
     )
+    kind, destination = rendered_destination(resolved)
+    if (kind, destination) != (LAUNCH_RESUME, args.reference):
+        # The user naming a conversation is authority to attach it; it is not
+        # evidence that the launch can get there. A `resume_strategy: none`
+        # driver, or a wrapper whose resume command already names a conversation
+        # of its own, used to take the claim and a command that starts a fresh
+        # chat — a claim this session can never honour, which then refuses the
+        # conversation to every session that could.
+        raise UsageError(
+            f"Driver {driver_id!r} cannot resume conversation "
+            f"{args.reference!r}: the command it renders would "
+            + (
+                "start a new conversation instead"
+                if kind == LAUNCH_FRESH
+                else "land somewhere this installation cannot establish"
+            )
+            + "."
+        )
+    if args.driver is None and not ConversationGuard(
+        store, registry=registry
+    ).launch_shape_is_ours(record, driver_id):
+        # No `--driver`, so the driver came off the record — and the record's own
+        # launch is a command this installation does not generate. Replacing it
+        # with the bundled rendering would switch the session's driver as a side
+        # effect of attaching a conversation, which the user did not ask for.
+        raise UsageError(
+            f"This session's {driver_id!r} launch is a command this installation "
+            "does not generate (a configured wrapper, or a record from another "
+            f"version); attaching would replace it. Pass --driver={driver_id} to "
+            "ask for that deliberately."
+        )
+    agents = AgentResumeState(record)
+    agents.remember(driver_id, args.reference)
+    agents.mark_active(driver_id)
+    record["driver"] = resolved
     record["last_active"] = utc_now()
     store.write("sessions", record["id"], record)
     return record

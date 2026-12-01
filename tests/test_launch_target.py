@@ -1293,3 +1293,96 @@ def test_a_plugin_declares_its_strategy_in_what_it_renders(store, monkeypatch):
     )
     with pytest.raises(HeldConversationError):
         frame.prepare_agent_launch(record)
+
+
+def _baked_in_registry(baked: str) -> DriverRegistry:
+    """A wrapper whose resume command already names a conversation of its own."""
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "claude",
+        {
+            "command": ["claude"],
+            "resume_argv": ["claude", "--resume", baked],
+            "resume_strategy": "conversation_id",
+            "capabilities": ["launch", "resume", "conversation_check"],
+            "conversation_probe": "claude",
+        },
+    )
+    return registry
+
+
+def test_a_resume_command_with_a_second_id_baked_in_promises_nothing(
+    store, monkeypatch, claude_store
+):
+    """`claude --resume B <A>` resumes B and reads A as a prompt.
+
+    The declaration says resume-by-id and the argv does carry A, so both tests
+    the destination used to apply are satisfied — and it reported A. Nothing in
+    `OVERRIDING_SELECTION_OPTIONS` sees this: the baked id is a bare positional,
+    not an option. So the command itself has to be read, and a resume command
+    that already names a conversation cannot vouch for the one we appended.
+    """
+    registry = _baked_in_registry(OTHER)
+    record = _session(store, "A", registry.get("claude"), REF)
+    argv = record["driver"]["launch_argv"]
+    assert argv[:3] == ["claude", "--resume", OTHER] and REF in argv, "the premise"
+
+    target = _frame(store, monkeypatch, registry).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_UNKNOWN, None)
+    assert target.carried == REF, (
+        "a collision guard is still told which conversation the command may land on"
+    )
+    guard = ConversationGuard(store, registry=registry)
+    assert guard.launch_would_resume(record, "claude", REF) is False, (
+        "and it may not be adopted or claimed through either"
+    )
+
+
+def test_a_truthful_resume_command_still_resumes(store, monkeypatch, claude_store):
+    """The positive control: the same wrapper shape, without a baked-in id.
+
+    Otherwise "promises nothing" passes by promising nothing ever, and every
+    configured driver that genuinely resumes by id loses its wake and its
+    history fallback.
+    """
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "claude",
+        {
+            "command": ["/custom/claude"],
+            "resume_argv": ["/custom/claude", "--resume"],
+            "resume_strategy": "conversation_id",
+            "capabilities": ["launch", "resume", "conversation_check"],
+            "conversation_probe": "claude",
+        },
+    )
+    record = _session(store, "A", registry.get("claude"), REF)
+
+    target = _frame(store, monkeypatch, registry).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_RESUME, REF)
+    assert ConversationGuard(store, registry=registry).launch_would_resume(
+        record, "claude", REF
+    ) is True
+
+
+def test_a_working_directory_holding_an_id_is_not_a_baked_in_conversation(
+    store, monkeypatch, claude_store
+):
+    """A path component is not a conversation the command names.
+
+    `codex resume -C /srv/<uuid>/repo <REF>` carries two UUID-shaped strings and
+    resumes exactly one conversation. Scanning for ids anywhere in the argv — the
+    obvious way to write this check — refuses that launch and strands the
+    session.
+    """
+    workspace = store.home.parent / f"srv-{OTHER}" / "repo"
+    workspace.mkdir(parents=True)
+    moved = StateStore(store.home, workspace)
+    record = _session(moved, "A", bundled_drivers()["codex"], REF)
+    assert OTHER in " ".join(record["driver"]["launch_argv"]), "the premise"
+
+    target = _frame(moved, monkeypatch).select_launch(record)
+
+    assert (target.kind, target.reference) == (LAUNCH_RESUME, REF)

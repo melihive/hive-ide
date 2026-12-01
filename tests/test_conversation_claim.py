@@ -698,3 +698,36 @@ def test_a_rival_claim_in_another_workspace_is_reported_not_resolved(
         "the ambiguity has to be reported, naming the other session"
     )
     assert actions == [], "nothing was resolved, so nothing is reported as done"
+
+
+def test_the_first_write_does_not_claim_what_its_command_cannot_reach(
+    tmp_path, claude_store
+):
+    """The contract at the write itself, under the two paths that call it.
+
+    `create_session` used to claim any reference the resolved launch carried in
+    its metadata. A driver that declares resume-by-id and renders a command
+    without the id is the shape that exposes it — a plugin returning a
+    `resume.reference` for a creation that asked for None reaches the same place —
+    and the reference is not a destination in either case.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+
+    record = store.create_session(
+        name="DECLARED", working_dir=workspace,
+        source={"kind": "stable", "interpreter": sys.executable, "version": "test"},
+        driver={
+            "id": "claude",
+            "label": "Claude",
+            "capabilities": ["launch", "resume"],
+            "launch_argv": ["claude"],
+            "resume": {"strategy": "conversation_id", "reference": X},
+        },
+    )
+
+    assert store.find_session(record["id"])["agents"]["resume_ids"] == {}
+    assert store.find_conversation_owner(driver_id="claude", reference=X) is None, (
+        "and nothing else may be refused the conversation on the strength of it"
+    )

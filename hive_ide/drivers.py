@@ -135,13 +135,47 @@ def rendered_destination(rendered: dict[str, Any]) -> tuple[str, str | None]:
         # that says it resumes by id and renders a command without one may be
         # resuming through something we cannot see, so neither answer is
         # evidence.
-        return (LAUNCH_RESUME, reference) if carries else (LAUNCH_UNKNOWN, None)
+        if not carries:
+            return (LAUNCH_UNKNOWN, None)
+        if conversation_ids_in(argv) - {reference}:
+            # A SECOND conversation id, already in the command before we
+            # appended ours. `resume_argv: ["claude", "--resume", "B"]` renders
+            # `claude --resume B <A> --name <N>`: the argv carries A and the
+            # strategy says resume-by-id, so this used to promise A while the
+            # command resumes B and reads A as a prompt. No option list can
+            # catch it — the id is a bare positional, which is why
+            # `OVERRIDING_SELECTION_OPTIONS` sees nothing — and the declaration
+            # cannot be trusted over the command it renders.
+            return (LAUNCH_UNKNOWN, None)
+        return (LAUNCH_RESUME, reference)
     # `none`, or a strategy this version does not know. Fresh only if the command
     # does not carry the reference at all — a session NAMED after a conversation
     # and a configured command with the id baked in are the same two facts, and
     # no rule separates them, so both take the UNKNOWN that makes a collision
     # guard ask rather than assume.
     return (LAUNCH_UNKNOWN, None) if carries else (LAUNCH_FRESH, None)
+
+
+def conversation_ids_in(argv: Any) -> set[str]:
+    """Every conversation id a rendered command NAMES, as a value of its own.
+
+    Only a token that IS an id, or the value half of `--flag=<id>`. A path
+    component that happens to contain one (`-C /srv/<uuid>/repo`) is not a
+    conversation the command names, and reading it as one would refuse a
+    legitimate resume.
+
+    Ids that are not UUID-shaped are invisible here, so a `codex resume` command
+    with a session NAME baked in beside the reference is not caught. That is the
+    same bound `ConversationProbe.codex` already states for the same reason, and
+    it is the shape nothing on disk can check either.
+    """
+    found: set[str] = set()
+    for part in argv or []:
+        token = str(part)
+        candidate = token.rpartition("=")[2] if "=" in token else token
+        if ConversationProbe.UUID_RE.fullmatch(candidate):
+            found.add(candidate)
+    return found
 
 
 class CommandDriver:
