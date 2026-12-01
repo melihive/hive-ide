@@ -2783,9 +2783,20 @@ class Frame:
         )
         if result.returncode != 0:
             raise HiveIdeError(result.stderr.strip() or "Could not reopen the agent pane.")
-        if selected.carries_a_prompt():
+        if selected.carries_a_prompt() and self._launch_failure(pane_id) is None:
             # What the launched command carried is spent; an attach carried
             # nothing, and its prompt stays pending for the next real launch.
+            #
+            # Spent only once the launch is not refuted. tmux accepting the
+            # respawn confirms the SHELL started, so a missing driver executable
+            # printed exit 127 while this cleared the one instruction the launch
+            # was for — and repair comes through here for an exited driver pane,
+            # so fixing the executable and retrying had nothing left to deliver.
+            # The observation costs a settle wait, which is why it is asked only
+            # for a launch that actually carries an input: a frame full of
+            # ordinary resumes carries none and pays nothing. Not a refusal —
+            # the pane was respawned either way, and the caller that needs the
+            # failure raised still calls `_confirm_agent_launch`.
             self._clear_consumed_handoff(record)
         # The driver this session could not start is now running, so the recorded
         # open error is spent. `hive-ide chat` is what the held-conversation refusal
@@ -2822,7 +2833,10 @@ class Frame:
                 "The agent pane may be the pane this command runs in; run wake "
                 "from another pane or a plain terminal."
             )
-        self._clear_consumed_handoff(record)
+        # No second clear here. `respawn_agent` knows what the command it
+        # launched carried and whether the launch was refuted; repeating the
+        # clear from outside spent an input the launch had deliberately kept —
+        # the same mistake `chat` made for an attach.
         self._confirm_agent_launch(pane_id)
         return "respawned"
 
@@ -2840,18 +2854,20 @@ class Frame:
     LAUNCH_POLL_SECONDS = 0.2
     LAUNCH_FAILED_MARKER = "hive-ide: driver command failed with exit"
 
-    def _confirm_agent_launch(self, pane_id: str | None) -> None:
-        """Raise when the driver just launched in `pane_id` exits at once.
+    def _launch_failure(self, pane_id: str | None) -> str | None:
+        """What `pane_id` says about the driver just launched there, or None.
 
-        `respawn-pane` succeeds as soon as tmux starts `sh`, so a driver that is
-        not on PATH (exit 127) still looked like a wake. The agent command prints
-        `LAUNCH_FAILED_MARKER` and execs a shell on a non-zero exit, so the pane
-        stays alive: the marker is the evidence, with `pane_dead` for a pane whose
-        shell itself died. Bounded by `LAUNCH_SETTLE_SECONDS`; a pane tmux will not
-        describe is not evidence of failure, so it never raises on a guess.
+        `respawn-pane` and `split-window` succeed as soon as tmux starts `sh`, so
+        a driver that is not on PATH (exit 127) still looked like a launch. The
+        agent command prints `LAUNCH_FAILED_MARKER` and execs a shell on a
+        non-zero exit, so the pane stays alive: the marker is the evidence, with
+        `pane_dead` for a pane whose shell itself died. Bounded by
+        `LAUNCH_SETTLE_SECONDS`, and a pane tmux will not describe is not
+        evidence of failure, so it never reports one on a guess — which makes
+        None "nothing refutes this launch", not "the driver is up".
         """
         if not pane_id:
-            return
+            return None
         deadline = time.monotonic() + self.LAUNCH_SETTLE_SECONDS
         while True:
             state = self.tmux(
@@ -2860,16 +2876,22 @@ class Frame:
             )
             dead, _, status = state.stdout.strip().partition("\t")
             if state.returncode == 0 and dead.strip() == "1":
-                raise HiveIdeError(f"The agent exited at launch (status {status.strip() or '?'}).")
+                return f"The agent exited at launch (status {status.strip() or '?'})."
             shown = self.tmux(["capture-pane", "-p", "-J", "-t", pane_id], timeout=1)
             if shown.returncode == 0:
                 for line in shown.stdout.splitlines():
                     if self.LAUNCH_FAILED_MARKER in line:
                         hint = " (127: the driver was not found on the launch PATH)" if line.strip().endswith(" 127") else ""
-                        raise HiveIdeError(f"The agent exited at launch: {line.strip()}{hint}.")
+                        return f"The agent exited at launch: {line.strip()}{hint}."
             if time.monotonic() >= deadline:
-                return
+                return None
             time.sleep(self.LAUNCH_POLL_SECONDS)
+
+    def _confirm_agent_launch(self, pane_id: str | None) -> None:
+        """Raise when the driver just launched in `pane_id` exits at once."""
+        failure = self._launch_failure(pane_id)
+        if failure:
+            raise HiveIdeError(failure)
 
     def sleep_agent(self, record: dict[str, Any]) -> dict[str, Any]:
         driver = record.get("driver") or {}
@@ -3511,7 +3533,20 @@ class Frame:
             # — no driver, and a sleeping window — where clearing the record
             # would drop a prompt that was never delivered at all. Left pending,
             # it reaches the next real launch instead.
-            self._clear_consumed_handoff(record)
+            #
+            # And only once the launch is not refuted, as in `respawn_agent`:
+            # this is the FIRST launch of a session created with `--prompt`, so
+            # an unstartable driver ate the instruction before the session had
+            # ever run. STATED LIMIT: a staggered launch has not exec'd the
+            # driver yet when this runs — there is nothing to observe, and
+            # waiting out the stagger here would serialize the frame it exists
+            # to keep responsive — so a delayed launch spends its input on
+            # tmux's acceptance exactly as before.
+            refuted = launch_delay <= 0 and self._launch_failure(
+                (self._role_panes_in_window(target) or {}).get("agent")
+            )
+            if not refuted:
+                self._clear_consumed_handoff(record)
         return target
 
     def ensure(
