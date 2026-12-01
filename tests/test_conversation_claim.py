@@ -500,3 +500,201 @@ def test_the_stranded_holder_release_declines_a_conversation_no_longer_claimed(
     repair._release_stranded_holder(
         store.find_session(record["id"]), [], [], apply=True
     )
+
+
+# -- what AUTHORIZES a claim: one rule, three paths that did not follow it ----------
+#
+# Phase 84 settled where a claim LIVES (`agents.resume_ids`, never the argv).
+# These three settle what may create and destroy one. Each was reproduced against
+# the real package before it was written, and each fails on the commit before
+# this one for the reason its own message gives.
+
+
+def _repair(store: StateStore, monkeypatch):
+    """A `SessionRepair` that touches no real tmux server."""
+    from hive_ide.repair import SessionRepair
+
+    monkeypatch.setattr(Frame, "windows", lambda _self: {})
+    monkeypatch.setattr(Frame, "ensure", lambda _self, _record, **_kw: False)
+    monkeypatch.setattr(Frame, "apply_columns", lambda _self, _record: None)
+    return SessionRepair(store, Frame(store, socket="test"))
+
+
+def test_a_probe_that_cannot_speak_for_this_session_does_not_delete_its_claim(
+    tmp_path, claude_store, monkeypatch
+):
+    """A deletion needs a driver that can answer for THIS session's own store.
+
+    A session launched from a configured wrapper, reconciled later by a process
+    running WITHOUT that config — an ordinary repair, or a hook event. `claude`
+    then resolves to the bundled driver, whose probe reads `~/.claude/projects`;
+    the wrapper sets its own `CLAUDE_CONFIG_DIR` and never writes there, so the
+    probe answers GONE for a conversation that is alive, and the claim is
+    deleted. Nothing brings it back: the conversation is then free for any
+    session to take, and the wrapper's own pane goes blank behind it.
+
+    The same call already KNOWS it cannot speak for this session — it declines
+    to re-render the launch for exactly that reason, in the warning below. One
+    reconcile, two answers to one question, and the destructive half wins.
+    """
+    from hive_ide.drivers import DriverRegistry
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+
+    wrapper = DriverRegistry()
+    wrapper.add_declarative(
+        "claude",
+        {
+            "command": ["/custom/claude", "--house-flag"],
+            "resume_strategy": "conversation_id",
+            "resume_argv": ["/custom/claude", "--house-flag", "--resume"],
+        },
+    )
+    record = store.create_session(
+        name="WRAPPED",
+        working_dir=workspace,
+        source={"kind": "stable", "interpreter": sys.executable, "version": "test"},
+        driver=wrapper.get("claude").resolve(
+            name="WRAPPED", working_dir=str(workspace), conversation_reference=X
+        ),
+    )
+    # A PARKED claim as well, persisted before repair runs: it has no stored
+    # launch of its own to vouch for it, so nothing here can speak for it either.
+    AgentResumeState(record).remember("codex", Y)
+    store.write("sessions", record["id"], record)
+    wrapper_argv = list(store.find_session(record["id"])["driver"]["launch_argv"])
+    assert store.find_session(record["id"])["agents"]["resume_ids"] == {
+        "claude": X,
+        "codex": Y,
+    }
+
+    # TWICE, through the whole of repair, re-read from disk each time. Once is
+    # not enough: `repair()` reconciles and then refreshes the launch, and a
+    # refresh that rebuilt the wrapper command would make the SECOND pass think
+    # this installation renders it — authority established by having destroyed
+    # the evidence for it.
+    repair = _repair(store, monkeypatch)
+    first = repair.repair(store.find_session(record["id"]), apply=True)
+    second = repair.repair(store.find_session(record["id"]), apply=True)
+
+    saved = store.find_session(record["id"])
+    assert saved["agents"]["resume_ids"] == {"claude": X, "codex": Y}, (
+        "a probe belonging to a configuration that did not launch this session "
+        "deleted its claim on a live conversation"
+    )
+    assert saved["driver"]["launch_argv"] == wrapper_argv, (
+        "the wrapper's own command was rebuilt from the drivers resolved here"
+    )
+    for result in (first, second):
+        assert any(
+            "cannot speak for" in warning for warning in result["warnings"]
+        ), "the stalemate has to be visible on every pass, not just the first"
+
+
+def test_a_session_this_installation_launched_still_loses_a_dead_conversation(
+    tmp_path, claude_store, monkeypatch
+):
+    """The positive control for the gate above.
+
+    Same repair, same empty store, a launch this installation DOES generate — so
+    the probe reading `~/.claude/projects` is reading this session's own store
+    and its GONE is authoritative. The claim goes and the launch starts fresh.
+    Without this, "keep the claim" passes by never deleting anything.
+    """
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    record = _session(store, "OURS", X)
+
+    _repair(store, monkeypatch).repair(store.find_session(record["id"]), apply=True)
+
+    saved = store.find_session(record["id"])
+    assert saved["agents"]["resume_ids"] == {}
+    assert saved["driver"]["resume"]["reference"] is None
+    assert X not in saved["driver"]["launch_argv"]
+
+
+def test_a_released_conversation_is_offered_for_adoption(tmp_path, claude_store):
+    """Adoption and ownership must answer about one conversation the same way.
+
+    `conversation_references` counts `driver.resume.reference` — the stored
+    launch — which is the one field ownership deliberately excludes. So after a
+    session releases X, `attach-conversation` finds X free while
+    `create --adopt --reference=X` reports nothing to adopt. Two commands, one
+    conversation, opposite answers.
+
+    The archived half is the one this must NOT lose: an archived wrapper's claim
+    still counts, because adoption is about minting a new wrapper rather than
+    resolving a conflict between two live ones.
+    """
+    from hive_ide.adoption import ConversationAdopter
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+
+    released = _session(store, "RELEASER", X)
+    AgentResumeState(released).forget("claude")
+    store.write("sessions", released["id"], released)
+    archived = _session(store, "ARCHIVED", Y)
+    store.archive_session(archived["id"])
+
+    saved = store.find_session(released["id"])
+    assert X in saved["driver"]["launch_argv"], "the stale argv still names it"
+    assert store.find_conversation_owner(driver_id="claude", reference=X) is None
+
+    references = ConversationAdopter(store, {}).existing_references(driver_id="claude")
+    assert X not in references, (
+        "the stored launch of a session that released this conversation hid it "
+        "from adoption, while attach-conversation considered it free"
+    )
+    assert Y in references, "an archived wrapper's claim still counts"
+
+
+def test_a_rival_claim_in_another_workspace_is_reported_not_resolved(
+    tmp_path, claude_store
+):
+    """Two workspaces, one conversation, and no lock that spans them.
+
+    `StateStore.mutation_lock` is per workspace while the ownership scan reads
+    every workspace, so two workspaces can each scan X as free and claim it. The
+    sweep then deletes whichever claim belongs to the session being repaired —
+    so the survivor is decided by which workspace ran repair first, not by which
+    session claimed legitimately. An archive -> attach-elsewhere -> restore
+    leaves the same two claims with no evidence in either of which one won.
+
+    A hard cross-workspace guarantee is out of scope: it needs a lock above the
+    workspace. What is in scope is that the ambiguity is REPORTED, and that
+    neither claim is deleted on scan order alone.
+    """
+    from hive_ide.repair import SessionRepair
+
+    state = tmp_path / "state"
+    mine = tmp_path / "mine"
+    theirs = tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    my_store = StateStore(state, mine)
+    their_store = StateStore(state, theirs)
+
+    their_record = _session(their_store, "THEIRS", X)
+    my_record = _session(my_store, "MINE", X)
+
+    actions: list[str] = []
+    warnings: list[str] = []
+    SessionRepair(
+        my_store, Frame(my_store, socket="sock")
+    )._remove_duplicate_conversation_refs(my_record, actions, warnings, apply=True)
+
+    assert my_store.find_session(my_record["id"])["agents"]["resume_ids"] == {
+        "claude": X
+    }, "my own claim was deleted because another WORKSPACE also claims it"
+    assert their_store.find_session(their_record["id"])["agents"]["resume_ids"] == {
+        "claude": X
+    }, "the other workspace's claim must not be touched either"
+    assert any("THEIRS" in warning for warning in warnings), (
+        "the ambiguity has to be reported, naming the other session"
+    )
+    assert actions == [], "nothing was resolved, so nothing is reported as done"

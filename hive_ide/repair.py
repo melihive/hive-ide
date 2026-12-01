@@ -902,8 +902,27 @@ class SessionRepair:
         return True
 
     def refresh_driver(
-        self, record: dict[str, Any], actions: list[str], *, apply: bool
+        self,
+        record: dict[str, Any],
+        actions: list[str],
+        *,
+        apply: bool,
+        warnings: list[str] | None = None,
     ) -> None:
+        """Bring a launch this package generates back into line with today's.
+
+        It exists for the three ways our OWN rendering moves under a record: a
+        rename, a rehomed working directory, and a launch flag introduced since.
+
+        It must not touch anything else. Running straight after
+        `ConversationGuard.check`, it used to re-resolve every record from the
+        INVOKING registry — so the wrapper command the guard had just refused to
+        rewrite was replaced with the bundled one by the same repair, two lines
+        later. That is worse than either half alone: the next reconcile then
+        finds a launch this installation does render, `may_speak_for` says yes,
+        and the bundled probe deletes the live conversation the guard protected.
+        A wrapper keeps its command and the stalemate stays visible.
+        """
         driver_record = record.get("driver")
         if not isinstance(driver_record, dict):
             return
@@ -924,6 +943,17 @@ class SessionRepair:
             conversation_reference=reference,
         )
         if refreshed.get("launch_argv") == driver_record.get("launch_argv"):
+            return
+        if not ConversationGuard(
+            self.store, registry=self.registry
+        ).launch_shape_is_ours(record, driver_id):
+            if warnings is not None:
+                warnings.append(
+                    f"{driver_id} launch is a command this installation does not "
+                    "generate (a configured wrapper, or a record from another "
+                    "version); it is left as it is rather than rebuilt from the "
+                    "drivers resolved here"
+                )
             return
         record["driver"] = refreshed
         actions.append("driver: refreshed launch command")
