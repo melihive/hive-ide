@@ -1,0 +1,300 @@
+{
+  "gate": "tests/test_ide_optionsmodal.py tests/test_ide_agentmodal.py tests/test_ide_newmodal.py tests/test_ide_info_fit.py tests/test_ide_popup_height.py tests/test_ide_modal_io_fit.py tests/test_ide_sidebar.py",
+  "note": "modal geometry — every modal fits the pane it is drawn in",
+  "mutants": [
+    {
+      "name": "the selected row stops outranking the header, so a tiny options modal shows no selection while Enter still runs one",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if pin_selection\n        else set()",
+      "new": "        if False\n        else set()"
+    },
+    {
+      "name": "the agent modal stops pinning the picked row, so every agent draws alike",
+      "file": "hive_ide/agentmodal.py",
+      "old": "            header, o, footer, selected=selected_line, pin_selection=picked_any",
+      "new": "            header, o, footer, selected=selected_line, pin_selection=False"
+    },
+    {
+      "name": "the input fields are located by rendered CONTENT again, so a conversation titled like a field is mistaken for one",
+      "file": "hive_ide/newmodal.py",
+      "old": "        for chunk, live in fields:\n            row = \"\".join(o[2:chunk]).count(\"\\n\") - dropped\n            if 0 <= row < len(body):\n                inputs.append(row)\n                if live:\n                    active_rows.add(row)",
+      "new": "        for row, line in enumerate(body):\n            if any(\n                field in modal_io.strip_ansi(line)\n                for field in (\"Name:\", \"Filter:\")\n            ):\n                inputs.append(row)\n                active_rows.add(row)"
+    },
+    {
+      "name": "fit stops clipping, so content runs past the bottom and the top scrolls away",
+      "file": "hive_ide/modal_io.py",
+      "old": "    if height(body) <= budget:\n        return header + body + footer",
+      "new": "    if True:\n        return header + body + footer",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the header is no longer pinned, so the title is what gets dropped",
+      "file": "hive_ide/modal_io.py",
+      "old": "            return header + middle + footer",
+      "new": "            return middle + footer",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the window ignores the selection, so the selected row can be off screen",
+      "file": "hive_ide/modal_io.py",
+      "old": "    if also is None:\n        start = selected - (rows - 1) // 2",
+      "new": "    if also is None:\n        start = 0"
+    },
+    {
+      "name": "a clipped list shows no marker, so it reads as the whole list",
+      "file": "hive_ide/modal_io.py",
+      "old": "        middle = (\n            ([more_above] if above else [])\n            + visible\n            + ([more_below] if below else [])\n        )",
+      "new": "        middle = list(visible)",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "emoji presentation is ignored, so an eye measures one cell",
+      "file": "hive_ide/modal_io.py",
+      "old": "        elif text[index + 1 : index + 2] == _VARIATION_SELECTOR_16:\n            # Anything before U+FE0F is two cells.",
+      "new": "        elif False:\n            # Anything before U+FE0F is two cells."
+    },
+    {
+      "name": "the rename value is no longer trimmed to its row",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "            room = width - len(\"  new name: \")",
+      "new": "            room = 10_000"
+    },
+    {
+      "name": "the mode summary restores the full key hints over a compact footer",
+      "file": "hive_ide/newmodal.py",
+      "old": "                    modal_io.strip_ansi(footer[0]).strip()",
+      "new": "                    C._footer(stage)"
+    },
+    {
+      "name": "only the second selection is named when it is cut",
+      "file": "hive_ide/newmodal.py",
+      "old": "            for index in (selected_line, also_selected)",
+      "new": "            for index in (also_selected,)"
+    },
+    {
+      "name": "the summary footer is not trimmed to the rows left for it",
+      "file": "hive_ide/newmodal.py",
+      "old": "                if spare >= 1 and modal_io.wrapped_rows(footer, cols_now) > spare:",
+      "new": "                if False:"
+    },
+    {
+      "name": "the footer height is assumed to be two rows instead of measured",
+      "file": "hive_ide/newmodal.py",
+      "old": "            chrome_rows = modal_io.wrapped_rows(header + pinned + footer, cols)",
+      "new": "            chrome_rows = modal_io.wrapped_rows(header + pinned, cols) + 2"
+    },
+    {
+      "name": "a field value is no longer trimmed to one row",
+      "file": "hive_ide/modal_io.py",
+      "old": "    if printable_width(value) <= cells:\n        return value",
+      "new": "        if True:\n            return value"
+    },
+    {
+      "name": "the tail trim ignores the width of its own ellipsis",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if printable_width(ellipsis + suffix) <= cells:",
+      "new": "        if printable_width(suffix) <= cells:"
+    },
+    {
+      "name": "the tail trim orphans a zero-width mark onto the ellipsis",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if suffix and cell_costs(suffix)[0] == 0:",
+      "new": "            if False:"
+    },
+    {
+      "name": "the too-small fallback clips front to back, dropping the footer field",
+      "file": "hive_ide/modal_io.py",
+      "old": "        return _sacrifice(\n            header,\n            body,\n            footer,\n            max(1, rows),\n            width,\n            selected=selected,\n            also_selected=also_selected,\n            pin_selection=pin_selection,\n        )",
+      "new": "        return clip_to_rows(header + body + footer, max(1, rows), width)",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the decoration check counts lines again instead of physical rows",
+      "file": "hive_ide/newmodal.py",
+      "old": "            chrome_rows = modal_io.wrapped_rows(header + pinned + footer, cols)",
+      "new": "            chrome_rows = modal_io.wrapped_rows(header + pinned + footer, 10_000)"
+    },
+    {
+      "name": "the active field stops winning at the smallest sizes",
+      "file": "hive_ide/newmodal.py",
+      "old": "                    if live:",
+      "new": "                    if False:"
+    },
+    {
+      "name": "the key hints are kept at full length ahead of the field",
+      "file": "hive_ide/newmodal.py",
+      "old": "                footer[:] = [f\"  {C.DIM}{escape}{C.RST}{C.EL}\"]",
+      "new": "                footer[:] = list(footer)"
+    },
+    {
+      "name": "the variation selector only widens symbols, so Ll/Sm emoji shrink",
+      "file": "hive_ide/modal_io.py",
+      "old": "        elif text[index + 1 : index + 2] == _VARIATION_SELECTOR_16:",
+      "new": "        elif text[index + 1 : index + 2] == _VARIATION_SELECTOR_16 and unicodedata.category(char) == \"So\":"
+    },
+    {
+      "name": "the typed fields go back into the body and can be windowed away",
+      "file": "hive_ide/newmodal.py",
+      "old": "        if inputs:\n            # Everything up to and including the LAST input field moves to the",
+      "new": "        if False:\n            # Everything up to and including the LAST input field moves to the"
+    },
+    {
+      "name": "a too-short screen drops the input fields instead of the decoration",
+      "file": "hive_ide/newmodal.py",
+      "old": "            if chrome_rows > modal_io.rows_available():",
+      "new": "            if False:"
+    },
+    {
+      "name": "rows are divided rather than placed, so a straddling wide char is free",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if used + cost > width:\n            rows += 1\n            used = cost",
+      "new": "        if False:\n            rows += 1\n            used = cost"
+    },
+    {
+      "name": "zero-width format characters cost a cell again",
+      "file": "hive_ide/modal_io.py",
+      "old": "            or unicodedata.category(char) in _ZERO_WIDTH_CATEGORIES",
+      "new": "            or False"
+    },
+    {
+      "name": "truncation stops cutting a straddling wide character",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if used + cost > width:\n            if row + 1 > rows:\n                break",
+      "new": "        if used + cost > width + 1:\n            if row + 1 > rows:\n                break"
+    },
+    {
+      "name": "a truncated action silently loses its click mapping",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                index = IdeOptionsModal._action_for_truncated(\n                    line, body, action_of_line\n                )",
+      "new": "                index = None"
+    },
+    {
+      "name": "an ambiguous truncation guesses an action instead of abstaining",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        return matches.pop() if len(matches) == 1 else None",
+      "new": "        return matches.pop() if matches else None"
+    },
+    {
+      "name": "width is counted in characters again, so emoji and CJK under-report",
+      "file": "hive_ide/modal_io.py",
+      "old": "        elif unicodedata.east_asian_width(char) in \"WF\":",
+      "new": "        elif False:"
+    },
+    {
+      "name": "fit budgets logical lines again instead of physical rows",
+      "file": "hive_ide/modal_io.py",
+      "old": "    def height(lines: list[str]) -> int:\n        return wrapped_rows(lines, width)",
+      "new": "    def height(lines: list[str]) -> int:\n        return len(lines)"
+    },
+    {
+      "name": "the click map goes back to line numbers instead of physical rows",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "            cost = modal_io.line_rows(line, width)",
+      "new": "            cost = 1"
+    },
+    {
+      "name": "the window forgets the second selection",
+      "file": "hive_ide/modal_io.py",
+      "old": "    if also is None:",
+      "new": "    if True:"
+    },
+    {
+      "name": "a line wider than the whole budget is kept whole again",
+      "file": "hive_ide/modal_io.py",
+      "old": "        kept = [truncate_to_rows(lines[0], rows, max(1, width))]",
+      "new": "        kept = [lines[0]]"
+    },
+    {
+      "name": "the clipped selection is no longer named in the footer",
+      "file": "hive_ide/newmodal.py",
+      "old": "        if cut_indexes:",
+      "new": "        if False:"
+    },
+    {
+      "name": "fit stops enforcing its budget, so it draws past the bottom again",
+      "file": "hive_ide/modal_io.py",
+      "old": "        if height(middle) <= budget:",
+      "new": "        if True:"
+    },
+    {
+      "name": "the wrap allowance goes away, so a wrapped footer is uncounted",
+      "file": "hive_ide/modal_io.py",
+      "old": "    return sum(line_rows(line, width) for line in lines)",
+      "new": "    return len(lines)"
+    },
+    {
+      "name": "the popup stops telling the sizing hint how wide it is",
+      "file": "hive_ide/popup.py",
+      "old": "    needed = _content_rows(args.kind, args, interior)",
+      "new": "    needed = _content_rows(args.kind, args, None)"
+    },
+    {
+      "name": "the new-session window anchors on the last line again, not the selection",
+      "file": "hive_ide/newmodal.py",
+      "old": "                selected_line = highlighted[0]",
+      "new": "                selected_line = len(body) - 1"
+    },
+    {
+      "name": "rows_available trusts a huge default, which is how the top was lost",
+      "file": "hive_ide/modal_io.py",
+      "old": "    return max(1, rows - reserve)",
+      "new": "    return 999"
+    },
+    {
+      "name": "the options modal draws straight out again instead of fitting",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        lines = modal_io.fit(\n            header, body, footer, selected=selected_line, rows=rows, width=width,\n            pin_selection=True,\n        )",
+      "new": "        lines = header + body + footer",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the agent modal draws straight out again",
+      "file": "hive_ide/agentmodal.py",
+      "old": "        lines = modal_io.fit(\n            header, o, footer, selected=selected_line, pin_selection=picked_any\n        )",
+      "new": "        lines = header + o + footer"
+    },
+    {
+      "name": "the new-session modal drops its fit backstop",
+      "file": "hive_ide/newmodal.py",
+      "old": "        lines = modal_io.fit(\n            header, body, footer, selected=selected_line,\n            also_selected=also_selected, pin_selection=pin_selection,\n        )",
+      "new": "        lines = header + body + footer",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "the adopt list goes back to a hardcoded ten rows",
+      "file": "hive_ide/newmodal.py",
+      "old": "                room = max(1, modal_io.rows_available() - CHROME)",
+      "new": "                room = 10"
+    },
+    {
+      "name": "the read-only card stops fitting",
+      "file": "hive_ide/info.py",
+      "old": "    visible = modal_io.fit([], body, [], selected=0, rows=modal_io.rows_available(2))",
+      "new": "    visible = body"
+    },
+    {
+      "name": "the card leaves no room for its own close prompt",
+      "file": "hive_ide/info.py",
+      "old": "rows=modal_io.rows_available(2))",
+      "new": "rows=modal_io.rows_available(0))"
+    },
+    {
+      "name": "the popup stops sizing from content, back to a percentage",
+      "file": "hive_ide/popup.py",
+      "old": "        height = str(max(MIN_POPUP_ROWS, min(needed + 2, height_cells)))",
+      "new": "        pass"
+    },
+    {
+      "name": "the popup forgets tmux's border, so it requests two rows too few",
+      "file": "hive_ide/popup.py",
+      "old": "min(needed + 2, height_cells)",
+      "new": "min(needed, height_cells)"
+    },
+    {
+      "name": "the sizing hint guesses instead of abstaining when it cannot read the session",
+      "file": "hive_ide/popup.py",
+      "old": "        if record is None:\n            return None",
+      "new": "        if record is None:\n            return 20"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "gate": "tests/test_socket_location.py tests/test_socket_gc.py tests/test_protocol.py",
+  "note": "where the socket lives and when it may be collected",
+  "mutants": [
+    {
+      "name": "a running legacy server gets its address re-decided under it",
+      "file": "hive_ide/config.py",
+      "old": "    if listening(legacy) is not False:",
+      "new": "    if listening(legacy) is True:"
+    },
+    {
+      "name": "an already-pinned address is re-decided instead of kept",
+      "file": "hive_ide/config.py",
+      "old": "    if previous:\n        return previous",
+      "new": "    if False:\n        return previous"
+    },
+    {
+      "name": "the path budget is ignored, so a frame that cannot start is configured",
+      "file": "hive_ide/config.py",
+      "old": "    if len(os.fsencode(str(candidate))) > SOCKET_PATH_BUDGET:",
+      "new": "    if False:"
+    },
+    {
+      "name": "the budget counts characters again, so a multibyte path over the limit passes",
+      "file": "hive_ide/config.py",
+      "old": "    if len(os.fsencode(str(candidate))) > SOCKET_PATH_BUDGET:",
+      "new": "    if len(str(candidate)) > SOCKET_PATH_BUDGET:"
+    },
+    {
+      "name": "the chooser probes without checking the path exists, so new frames never adopt",
+      "file": "hive_ide/config.py",
+      "old": "    if legacy.exists():",
+      "new": "    if True:"
+    },
+    {
+      "name": "no frame ever adopts the durable directory",
+      "file": "hive_ide/config.py",
+      "old": "    return str(base)",
+      "new": "    return None"
+    },
+    {
+      "name": "the pin is ignored when resolving the path",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.socket_tmpdir:\n            return str(",
+      "new": "        if False:\n            return str("
+    },
+    {
+      "name": "TMUX_TMPDIR is not passed to tmux, so -L resolves to a second server",
+      "file": "hive_ide/frame.py",
+      "old": "            env = {**os.environ, \"TMUX_TMPDIR\": self.socket_tmpdir}",
+      "new": "            env = None"
+    },
+    {
+      "name": "the pinned directory is never created, so the server cannot start",
+      "file": "hive_ide/frame.py",
+      "old": "            Path(self.socket_tmpdir).mkdir(parents=True, exist_ok=True, mode=0o700)",
+      "new": "            pass"
+    },
+    {
+      "name": "the pinned directory is world-reachable",
+      "file": "hive_ide/frame.py",
+      "old": "mkdir(parents=True, exist_ok=True, mode=0o700)",
+      "new": "mkdir(parents=True, exist_ok=True, mode=0o777)"
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "gate": "tests/test_role_panes_lookup.py tests/test_windows_listing.py tests/test_protocol.py",
+  "note": "resolving a window's panes by role, scoped to one session",
+  "mutants": [
+    {
+      "name": "the session filter is dropped, mixing every session's panes together",
+      "file": "hive_ide/frame.py",
+      "old": "            if active == \"1\" and pane_session == session_id:",
+      "new": "            if active == \"1\":"
+    },
+    {
+      "name": "a pane-local tag on an INACTIVE pane can steal the selection",
+      "file": "hive_ide/frame.py",
+      "old": "            if active == \"1\" and pane_session == session_id:",
+      "new": "            if pane_session == session_id:"
+    },
+    {
+      "name": "a bare -t lets a colliding window name hijack the listing",
+      "file": "hive_ide/frame.py",
+      "old": "                f\"={self.target}:\",",
+      "new": "                self.target,"
+    },
+    {
+      "name": "a failed listing invents absence instead of falling back",
+      "file": "hive_ide/frame.py",
+      "old": "        if result.returncode != 0:\n            window_id = self.windows().get(session_id)\n            if not window_id:\n                return {}\n            return self._role_panes_in_window(window_id)",
+      "new": "        if result.returncode != 0:\n            return {}"
+    },
+    {
+      "name": "a failed listing invents unknown instead of falling back",
+      "file": "hive_ide/frame.py",
+      "old": "        if result.returncode != 0:\n            window_id = self.windows().get(session_id)\n            if not window_id:\n                return {}\n            return self._role_panes_in_window(window_id)",
+      "new": "        if result.returncode != 0:\n            return None"
+    },
+    {
+      "name": "the fallback reports absence for a window it did find",
+      "file": "hive_ide/frame.py",
+      "old": "            if not window_id:\n                return {}\n            return self._role_panes_in_window(window_id)",
+      "new": "            return {}"
+    },
+    {
+      "name": "untagged panes are reported as roles",
+      "file": "hive_ide/frame.py",
+      "old": "            if role and pane_id:\n                roles[role] = pane_id",
+      "new": "            roles[role] = pane_id"
+    },
+    {
+      "name": "panes are merged across every window carrying the tag",
+      "file": "hive_ide/frame.py",
+      "old": "        return by_window.get(selected, {}) if selected else {}",
+      "new": "        return {r: p for w in by_window.values() for r, p in w.items()}"
+    },
+    {
+      "name": "the FIRST tagged window wins instead of the one windows() keeps",
+      "file": "hive_ide/frame.py",
+      "old": "                selected = window_id\n            roles = by_window.setdefault",
+      "new": "                selected = selected or window_id\n            roles = by_window.setdefault"
+    },
+    {
+      "name": "an empty session id is allowed to match untagged windows",
+      "file": "hive_ide/frame.py",
+      "old": "        if not session_id:\n            return {}\n        result = self.tmux(",
+      "new": "        result = self.tmux("
+    },
+    {
+      "name": "it lists one window instead of the whole session",
+      "file": "hive_ide/frame.py",
+      "old": "                \"-s\",\n                \"-t\",\n                f\"={self.target}:\",",
+      "new": "                \"-t\",\n                f\"={self.target}:\","
+    }
+  ]
+}

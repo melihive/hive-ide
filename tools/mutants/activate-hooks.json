@@ -1,0 +1,124 @@
+{
+  "gate": "tests/test_activate_hooks.py tests/test_window_hooks.py tests/test_protocol.py",
+  "note": "the hooks a window activation installs, and what fires them",
+  "mutants": [
+    {
+      "name": "FRAME_HOOKS forgets a hook bind_keys installs",
+      "file": "hive_ide/frame.py",
+      "old": "        \"client-active\",\n    )",
+      "new": "    )",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "missing_frame_hooks never finds anything",
+      "file": "hive_ide/frame.py",
+      "old": "        return [hook for hook in self.FRAME_HOOKS if hook not in installed]",
+      "new": "        return []"
+    },
+    {
+      "name": "a frame that is not running is reported as stale",
+      "file": "hive_ide/frame.py",
+      "old": "        if not self.exists():\n            return []\n        installed = self.installed_frame_hooks()",
+      "new": "        installed = self.installed_frame_hooks()"
+    },
+    {
+      "name": "an unreadable show-hooks is read as an empty server",
+      "file": "hive_ide/frame.py",
+      "old": "        if installed is None:\n            return []\n",
+      "new": ""
+    },
+    {
+      "name": "a server with NO hooks is collapsed into could-not-tell",
+      "file": "hive_ide/frame.py",
+      "old": "        if installed is None:\n            return []",
+      "new": "        if not installed:\n            return []"
+    },
+    {
+      "name": "installed_frame_hooks ignores the return code",
+      "file": "hive_ide/frame.py",
+      "old": "        if result.returncode != 0:\n            return None\n        return {\n            line.split",
+      "new": "        return {\n            line.split"
+    },
+    {
+      "name": "reinstall_hooks does not install anything",
+      "file": "hive_ide/frame.py",
+      "old": "        before = self.stale_bindings()\n        self.bind_keys()",
+      "new": "        before = self.stale_bindings()"
+    },
+    {
+      "name": "activate re-hooks but never re-elects",
+      "file": "hive_ide/cli.py",
+      "old": "        controller = IdeClients.elect(home, key, frame.socket, relayout_on_change=True)",
+      "new": "        controller = None"
+    },
+    {
+      "name": "activate elects without relayout-on-change",
+      "file": "hive_ide/cli.py",
+      "old": "relayout_on_change=True)",
+      "new": "relayout_on_change=False)"
+    },
+    {
+      "name": "activate touches a workspace with no frame",
+      "file": "hive_ide/cli.py",
+      "old": "            frames.append({\"workspace\": key, \"running\": False})\n            continue",
+      "new": "            frames.append({\"workspace\": key, \"running\": False})"
+    },
+    {
+      "name": "staleness trusts hook names and ignores the version stamp",
+      "file": "hive_ide/frame.py",
+      "old": "            \"stale\": bool(missing) or (bound is not None and bound != __version__),",
+      "new": "            \"stale\": bool(missing),",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "an unstamped server is called stale",
+      "file": "hive_ide/frame.py",
+      "old": "(bound is not None and bound != __version__)",
+      "new": "(bound != __version__)",
+      "anchor_drifted": 0
+    },
+    {
+      "name": "binding_version ignores the return code",
+      "file": "hive_ide/frame.py",
+      "old": "        result = self.tmux([\"show-option\", \"-gvq\", \"@hive_ide_bound_version\"])\n        if result.returncode != 0:\n            return None",
+      "new": "        result = self.tmux([\"show-option\", \"-gvq\", \"@hive_ide_bound_version\"])"
+    },
+    {
+      "name": "activate ignores the workspace in the environment",
+      "file": "hive_ide/cli.py",
+      "old": "                args.workspace_key or os.environ.get(\"HIVE_IDE_WORKSPACE_KEY\")",
+      "new": "                args.workspace_key"
+    },
+    {
+      "name": "activate judges its own repair by hook names only",
+      "file": "hive_ide/cli.py",
+      "old": "    unfixed = [f for f in running if f[\"still_stale\"]]",
+      "new": "    unfixed = [f for f in running if f[\"hooks_missing_after\"]]"
+    },
+    {
+      "name": "a failed repair is still counted as repaired",
+      "file": "hive_ide/cli.py",
+      "old": "    repaired = [f for f in running if f[\"was_stale\"] and not f[\"still_stale\"]]",
+      "new": "    repaired = [f for f in running if f[\"was_stale\"]]"
+    },
+    {
+      "name": "activate is not serialized with other frame mutations",
+      "file": "hive_ide/cli.py",
+      "old": "        \"activate\",\n        \"archive\",",
+      "new": "        \"archive\","
+    },
+    {
+      "name": "verify does not count a stale server in its verdict",
+      "file": "hive_ide/cli.py",
+      "old": "            and not frame_hook_findings\n",
+      "new": ""
+    },
+    {
+      "name": "verify names the problem without the remedy",
+      "file": "hive_ide/cli.py",
+      "old": "\"`hive-ide activate` to install them without rebuilding anything.\"",
+      "new": "\"it will sort itself out.\"",
+      "anchor_drifted": 0
+    }
+  ]
+}

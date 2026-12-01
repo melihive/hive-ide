@@ -58,6 +58,24 @@ class ConversationGuard:
             status = self.status(driver_id, reference, working_dir)
             short = reference[:8]
             if status.state == ConversationState.GONE:
+                if not self.may_speak_for(record, driver_id):
+                    parked = (record.get("driver") or {}).get("id") != driver_id
+                    warnings.append(
+                        f"{driver_id} conversation {short} is not in the store "
+                        "this installation probes, but "
+                        + (
+                            "this session is not on that driver, so it has no "
+                            "launch of its own here to say which store it used"
+                            if parked
+                            else "this session's launch is a command it does "
+                            "not generate (a configured wrapper, or a record "
+                            "from another version), so the store probed here "
+                            "may not be the session's own"
+                        )
+                        + "; this installation cannot speak for that "
+                        "conversation and the claim is kept"
+                    )
+                    continue
                 agents.forget(driver_id)
                 changed = True
                 actions.append(
@@ -205,7 +223,134 @@ class ConversationGuard:
             working_dir=str(record.get("working_dir") or self.store.workspace_key),
             conversation_reference=AgentResumeState.reference_from_driver(driver),
         )
-        return list(ours.get("launch_argv") or []) == list(driver.get("launch_argv") or [])
+        # Compared with this driver's own launch flags filtered out of both
+        # sides, exactly as `Frame._stored_destination` does when it reads the
+        # same command's destination. They are what this package adds at the
+        # execution boundary, so a record written before one was introduced
+        # differs from today's rendering by precisely that flag — and the two
+        # readers of one command must not disagree about whether we wrote it.
+        flags = set(getattr(definition, "launch_flags", None) or [])
+
+        def comparable(argv: Any) -> list[str]:
+            return [part for part in list(argv or []) if part not in flags]
+
+        return comparable(ours.get("launch_argv")) == comparable(driver.get("launch_argv"))
+
+    def launch_shape_is_ours(self, record: dict[str, Any], driver_id: str) -> bool:
+        """Could this installation have GENERATED the stored launch, for any name?
+
+        The weaker sibling of `launch_is_ours`, and the one a REFRESH needs.
+        `refresh_driver` exists for the three ways our own rendering moves under
+        a record — a rename, a rehomed working directory, a launch flag
+        introduced since — and in every one of those the stored argv differs
+        from today's by exactly the value that moved. Asking `launch_is_ours`
+        there refuses the whole reason refresh exists.
+
+        So this asks about SHAPE and ignores values: the same executable, and no
+        option we would not render. A configured wrapper differs in precisely
+        those two ways — its own executable, its own house flags — while a
+        rename only ever changes the word after `--name`.
+
+        Read from our own RENDERED argv, never from the definition's attributes:
+        a plugin returns a command from `resolve()` without necessarily carrying
+        a `resume_argv` or `name_argv` to enumerate, and reading attributes lost
+        the answer for exactly that driver shape once before (`frame.py`
+        `_may_land_on_the_records_reference` carries the same warning).
+
+        Values never start with `-`, so they are not consulted; a working
+        directory or session name that does is read as an option we do not
+        render, which refuses the refresh. That is the safe direction — the
+        stored command is kept and the stalemate is visible.
+        """
+        driver = record.get("driver") or {}
+        if driver.get("id") != driver_id:
+            return False
+        try:
+            definition = self.registry.get(driver_id)
+        except HiveIdeError:
+            return False
+        ours = definition.resolve(
+            name=str(record.get("name") or ""),
+            working_dir=str(record.get("working_dir") or self.store.workspace_key),
+            conversation_reference=AgentResumeState.reference_from_driver(driver),
+        )
+        flags = set(getattr(definition, "launch_flags", None) or [])
+        mine = [
+            str(part) for part in ours.get("launch_argv") or [] if part not in flags
+        ]
+        stored = [
+            str(part)
+            for part in driver.get("launch_argv") or []
+            if part not in flags
+        ]
+        if not mine or len(mine) != len(stored):
+            return False
+        # The ONLY tolerated differences are the values refresh exists to move,
+        # at the positions our own rendering puts them. Matching loosely — same
+        # executable, no option we do not render — accepted commands that are
+        # not ours at all: a configured `codex resume project-chat --no-daemon`
+        # shares its executable with the bundled driver and adds no option, and
+        # was rebuilt into a bare `codex --no-daemon`, dropping the session the
+        # wrapper existed to resume.
+        movable = {
+            " ".join(str(record.get("name") or "").split()),
+            str(record.get("working_dir") or self.store.workspace_key),
+        } - {""}
+        return all(
+            ours_part == stored_part or ours_part in movable
+            for ours_part, stored_part in zip(mine, stored)
+        )
+
+    def may_speak_for(self, record: dict[str, Any], driver_id: str) -> bool:
+        """May this installation DESTROY one of this session's claims?
+
+        Forgetting a reference is the one act here that cannot be undone: the
+        conversation is then free for any session to take, and the session that
+        was on it has no record left of what it was on. So it needs the
+        strongest evidence in this module, and the record alone cannot give it.
+
+        A probe belongs to a DRIVER DEFINITION, and the definition this process
+        resolves for an id is whichever one its config names. A session opened
+        from a configured wrapper that sets its own `CLAUDE_CONFIG_DIR` or
+        `CODEX_HOME` is reconciled later by an ordinary repair or hook run
+        WITHOUT that config: `claude` then resolves to the bundled driver, whose
+        probe reads a store the wrapper never writes to, answers GONE for a live
+        conversation, and the claim goes. Within one config this cannot happen —
+        `add_declarative` makes a probe opt-in rather than inherited for exactly
+        this reason — so the loss needs two configs, which is the normal case for
+        a wrapper.
+
+        The evidence is the session's CURRENT launch being one this registry
+        renders: then this registry's drivers are the session's drivers, and
+        their probes are the stores it uses. That is the same sentence the kill
+        path settled on in Phase 83 and `_may_re_render` applies to rewriting,
+        now applied to deleting, so one rule covers both halves of a reconcile.
+        Asked per DRIVER, which means a PARKED reference can never be deleted
+        here: the record describes one launch, its current driver's, and that
+        command is no evidence about the store some other driver used. Taking
+        the record's active launch as authority over all of its claims was this
+        fix's first shape, and the review broke it in one move — open Claude
+        through a wrapper, switch to bundled Codex, repair without the wrapper's
+        config, and the active Codex command (ours, so authoritative) licensed
+        the bundled Claude probe to delete the wrapper's live parked claim.
+
+        A parked claim therefore accumulates until its own driver is current
+        again, which is the inert direction, and it is reported each time so the
+        stalemate is visible rather than silent.
+
+        STATED LIMIT — this establishes that the DEFINITION is ours, not that
+        the store is the same one. Two invocations with different
+        `CLAUDE_CONFIG_DIR` values render a byte-identical `claude --resume X`,
+        and if both project roots exist while only the first holds X, the second
+        still reports GONE. Closing that would need the store identity recorded
+        at launch; what is closed here is every wrapper distinguishable from its
+        own argv, which is what the field fault was.
+        """
+        # `launch_is_ours` answers per driver by construction — it refuses a
+        # driver id the record is not on — so asking it about THIS id is the
+        # whole rule. A second id check here read as defence and was dead code:
+        # nothing could reach it, so no test could observe it.
+        return self.launch_is_ours(record, driver_id)
 
     def launch_would_resume(
         self, record: dict[str, Any], driver_id: str, reference: str

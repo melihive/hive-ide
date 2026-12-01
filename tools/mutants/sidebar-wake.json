@@ -1,0 +1,84 @@
+{
+  "gate": "tests/test_sidebar_wake.py tests/test_orphan_sweeper.py tests/test_protocol.py",
+  "note": "the sidebar's wake path and the orphan sweeper",
+  "mutants": [
+    {
+      "name": "the marker gate is removed, so an untrapped keep-alive gets signalled and dies",
+      "file": "hive_ide/wake.py",
+      "old": "        if Frame.SIDEBAR_WAKE_MARKER not in start_command:\n            return False",
+      "new": "        if False:\n            return False"
+    },
+    {
+      "name": "wake never signals at all, so the pane waits out the backstop",
+      "file": "hive_ide/wake.py",
+      "old": "        try:\n            os.kill(pid, signal.SIGUSR1)",
+      "new": "        try:\n            pass"
+    },
+    {
+      "name": "a dead pane is signalled anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        if not pid.isdigit() or int(pid) <= 1:\n            return None",
+      "new": "        if not pid.isdigit():\n            return None"
+    },
+    {
+      "name": "the built loop carries no marker, so nothing is ever woken",
+      "file": "hive_ide/frame.py",
+      "old": "f\"{self.SIDEBAR_WAKE_MARKER}; hive_ide_woke=0; \"",
+      "new": "\"hive_ide_woke=0; \""
+    },
+    {
+      "name": "the trap kills the shell instead of recording the wake",
+      "file": "hive_ide/frame.py",
+      "old": "\"trap 'hive_ide_woke=1' USR1; \"",
+      "new": "\"trap - USR1; \""
+    },
+    {
+      "name": "a wake delivered before the sleep is dropped",
+      "file": "hive_ide/frame.py",
+      "old": "'if [ \"$hive_ide_woke\" = 1 ]; then hive_ide_woke=0; continue; fi; '",
+      "new": "\"\""
+    },
+    {
+      "name": "an unreadable probe is treated as hidden, stranding a visible sidebar",
+      "file": "hive_ide/frame.py",
+      "old": "f'if [ \"$hive_ide_rc\" != 0 ]; then hive_ide_nap={self.SIDEBAR_RETRY_SECONDS}; '",
+      "new": "f'if [ \"$hive_ide_rc\" != 0 ]; then hive_ide_nap={self.SIDEBAR_NAP_SECONDS}; '"
+    },
+    {
+      "name": "the backstop goes back to one second, restoring the idle cost",
+      "file": "hive_ide/frame.py",
+      "old": "    SIDEBAR_NAP_SECONDS = 30",
+      "new": "    SIDEBAR_NAP_SECONDS = 1"
+    },
+    {
+      "name": "an old pre-marker wrapper never upgrades, so it polls once a second forever",
+      "file": "hive_ide/frame.py",
+      "old": "            if \"window_active\" in start and self.SIDEBAR_WAKE_MARKER not in start:\n                return True",
+      "new": "            if False:\n                return True"
+    },
+    {
+      "name": "the new wrapper reads as stale, so every refresh respawns and blanks the pane",
+      "file": "hive_ide/frame.py",
+      "old": "            if \"window_active\" in start and self.SIDEBAR_WAKE_MARKER not in start:",
+      "new": "            if \"window_active\" in start and self.SIDEBAR_WAKE_MARKER in start:"
+    },
+    {
+      "name": "anything at all is respawned, not just a keep-alive",
+      "file": "hive_ide/frame.py",
+      "old": "            if \"window_active\" in start and self.SIDEBAR_WAKE_MARKER not in start:",
+      "new": "            if self.SIDEBAR_WAKE_MARKER not in start:"
+    },
+    {
+      "name": "the orphan sweeper stops recognising the wakeable wrapper",
+      "file": "hive_ide/socket_gc.py",
+      "old": "        r\"(?:HIVE_IDE_SIDEBAR_WAKEABLE=1; hive_ide_woke=0; \"\n        r\"trap 'hive_ide_woke=1' USR1; )?\"\n",
+      "new": ""
+    },
+    {
+      "name": "the sweeper accepts any preamble, so a wrapper carrying the loop as data matches",
+      "file": "hive_ide/socket_gc.py",
+      "old": "        r\"(?:HIVE_IDE_SIDEBAR_WAKEABLE=1; hive_ide_woke=0; \"\n        r\"trap 'hive_ide_woke=1' USR1; )?\"\n",
+      "new": "        r\"(?:[^;]*; )*\"\n"
+    }
+  ]
+}

@@ -16,6 +16,7 @@ from typing import Any, Iterator
 
 from . import SCHEMA_VERSION
 from .agents import AgentResumeState
+from .drivers import LAUNCH_RESUME, rendered_destination
 from .errors import SchemaVersionError, StateError, UsageError
 from .paths import workspace_hash
 
@@ -345,12 +346,23 @@ class StateStore:
             raise StateError(f"Multiple sessions have the display name {name!r}.")
         return matches[0] if matches else None
 
+    #: Which workspaces an ownership question covers. `all` is the question
+    #: "is anyone on this conversation", which is global because conversation
+    #: ids are. `local` and `foreign` split it for a caller whose next act is
+    #: DESTRUCTIVE: only this workspace's records are serialized with ours by
+    #: `mutation_lock`, so only here does finding two claims mean this
+    #: workspace has a duplicate of its own to resolve.
+    SCOPE_ALL = "all"
+    SCOPE_LOCAL = "local"
+    SCOPE_FOREIGN = "foreign"
+
     def find_conversation_owner(
         self,
         *,
         driver_id: str,
         reference: str,
         exclude_session_id: str | None = None,
+        scope: str = SCOPE_ALL,
     ) -> dict[str, Any] | None:
         """Return the active session that already owns a driver conversation.
 
@@ -362,14 +374,20 @@ class StateStore:
 
         Every workspace under the state home is searched, this one first:
         conversation ids are global to the driver, so an owner in another
-        workspace is just as much a conflict.
+        workspace is just as much a conflict. `scope` narrows that for a caller
+        that is about to DELETE something — see the scope constants above.
+
+        `exclude_session_id` excludes only a LOCAL record. State homes get
+        copied between machines, and a foreign record carrying the same id is a
+        different session on the same conversation; skipping it hid the only
+        owner there was.
         """
         if not driver_id or not reference:
             return None
-        for record in self._sessions_in_every_workspace():
-            if record.get("id") == exclude_session_id:
-                continue
+        for record, local in self._sessions_in_every_workspace(scope=scope):
             if not isinstance(record, dict):
+                continue
+            if local and record.get("id") == exclude_session_id:
                 continue
             if self._owns_conversation(record, driver_id, reference):
                 return record
@@ -410,11 +428,26 @@ class StateStore:
             return False
         return AgentResumeState.reference_from_driver(driver) == reference
 
-    def _sessions_in_every_workspace(self) -> Iterator[dict[str, Any]]:
-        yield from self._records_in_every_workspace("sessions")
+    def _sessions_in_every_workspace(
+        self, *, scope: str = SCOPE_ALL
+    ) -> Iterator[tuple[dict[str, Any], bool]]:
+        yield from self._records_in_every_workspace("sessions", scope=scope)
 
-    def _records_in_every_workspace(self, collection: str) -> Iterator[dict[str, Any]]:
-        yield from self.list(collection)
+    def _records_in_every_workspace(
+        self, collection: str, *, scope: str = SCOPE_ALL
+    ) -> Iterator[tuple[dict[str, Any], bool]]:
+        """Every record of a collection, each flagged as local to this workspace.
+
+        The flag is the scan LOCATION, not anything read out of the record: a
+        foreign record states its own `workspace_key` and a copied one states
+        the key it was copied from, so a destructive decision that trusted the
+        field would be trusting the thing it is checking.
+        """
+        if scope != self.SCOPE_FOREIGN:
+            for record in self.list(collection):
+                yield (record, True)
+        if scope == self.SCOPE_LOCAL:
+            return
         try:
             others = sorted(
                 path
@@ -431,7 +464,7 @@ class StateStore:
             for path in paths:
                 record = self._read_foreign_session(path)
                 if record is not None:
-                    yield record
+                    yield (record, False)
 
     def conversation_references(self, *, driver_id: str) -> set[str]:
         """Every conversation a wrapper already references, in any workspace.
@@ -445,23 +478,25 @@ class StateStore:
         Unlike `find_conversation_owner` this includes archived wrappers, because
         adoption is about creating a NEW wrapper for a conversation rather than
         resolving a conflict between two live ones.
+
+        "Already wrapped" is the CLAIM, through the same accessor every other
+        reader uses — so the stored launch speaks only for a record that has no
+        `agents` block at all, and a session that moved to Y hides Y rather than
+        the X its argv still names. Counting the launch as well, as this did, put
+        the two commands into open disagreement about one conversation: after a
+        session released X, `attach-conversation` found X free while
+        `create --adopt --reference=X` reported nothing to adopt.
         """
         references: set[str] = set()
         if not driver_id:
             return references
         for collection in ("sessions", "archive"):
-            for record in self._records_in_every_workspace(collection):
-                driver = record.get("driver")
-                if isinstance(driver, dict) and driver.get("id") == driver_id:
-                    resume = driver.get("resume")
-                    reference = resume.get("reference") if isinstance(resume, dict) else None
-                    if isinstance(reference, str) and reference:
-                        references.add(reference)
-                agents = record.get("agents")
-                resume_ids = agents.get("resume_ids") if isinstance(agents, dict) else None
-                parked = resume_ids.get(driver_id) if isinstance(resume_ids, dict) else None
-                if isinstance(parked, str) and parked:
-                    references.add(parked)
+            for record, _local in self._records_in_every_workspace(collection):
+                # Named explicitly, so the legacy fallback is scoped to this
+                # driver: a launch speaks for its own driver and for no other.
+                claimed = AgentResumeState.session_reference(record, driver_id)
+                if claimed:
+                    references.add(claimed)
         return references
 
     @staticmethod
@@ -529,10 +564,17 @@ class StateStore:
         # claim, and it is made here rather than left to a side effect of
         # constructing `AgentResumeState` — which no longer fills an empty slot,
         # precisely so that nothing else can acquire a conversation by accident.
-        adopted = AgentResumeState.reference_from_driver(
-            driver if isinstance(driver, dict) else {}
-        )
-        if isinstance(driver_id, str) and driver_id and adopted:
+        #
+        # The REFERENCE alone is not enough to claim on, though: it is metadata,
+        # and metadata is not a destination. A driver that cannot resume renders
+        # a fresh command while still carrying the reference, and a wrapper whose
+        # resume command already names a conversation of its own lands on that
+        # one — so claiming either would mint a session holding a conversation it
+        # can never open, and refuse that conversation to every session that can.
+        # The same question the guard asks before adopting a survivor, asked here
+        # of the command actually being stored.
+        kind, adopted = rendered_destination(driver if isinstance(driver, dict) else {})
+        if isinstance(driver_id, str) and driver_id and kind == LAUNCH_RESUME and adopted:
             agents.remember(driver_id, adopted)
         self.write("sessions", record["id"], record)
         return record

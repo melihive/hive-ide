@@ -2243,7 +2243,13 @@ def test_repair_warns_for_stale_partial_status_hooks(tmp_path, monkeypatch):
             "id": "codex",
             "label": "Codex",
             "capabilities": ["launch", "resume", "status"],
-            "launch_argv": ["codex"],
+            # The command has to CARRY what the resume block names: a bare
+            # `codex` beside `strategy: conversation_id` cannot reach
+            # `conversation-1`, so it no longer claims it, and this test would
+            # stop exercising a session with a remembered reference at all.
+            "launch_argv": [
+                "codex", "resume", "-C", str(workspace.resolve()), "conversation-1",
+            ],
             "resume": {"strategy": "conversation_id", "reference": "conversation-1"},
         },
     )

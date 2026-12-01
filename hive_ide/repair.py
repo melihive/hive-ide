@@ -97,7 +97,7 @@ class SessionRepair:
         )
         actions.extend(checked["actions"])
         warnings.extend(checked["warnings"])
-        self.refresh_driver(repaired, actions, apply=apply)
+        self.refresh_driver(repaired, actions, apply=apply, warnings=warnings)
         # Before anything tries to start an agent: a driver stranded in a retired
         # frame owns this conversation, and the launch guard will refuse every
         # relaunch while it does. Rebuilding cannot clear it — only releasing it can.
@@ -819,8 +819,33 @@ class SessionRepair:
                 driver_id=driver_id,
                 reference=reference,
                 exclude_session_id=record["id"],
+                scope=StateStore.SCOPE_LOCAL,
             )
             if owner is None:
+                # A rival in ANOTHER workspace is reported, never resolved.
+                # `mutation_lock` is per workspace while this scan is global, so
+                # two workspaces can each scan a conversation as free and claim
+                # it — and deleting the claim of whichever session is being
+                # repaired makes the survivor a function of repair order rather
+                # than of who claimed legitimately. There is no lock above the
+                # workspace to settle it with, and inventing one for a race
+                # nobody has hit is not this fix; what the user gets instead is
+                # the ambiguity, named, with both claims intact.
+                elsewhere = self.store.find_conversation_owner(
+                    driver_id=driver_id,
+                    reference=reference,
+                    exclude_session_id=record["id"],
+                    scope=StateStore.SCOPE_FOREIGN,
+                )
+                if elsewhere is not None:
+                    warnings.append(
+                        f"{driver_id} conversation {reference[:8]} is also "
+                        f"claimed by {elsewhere.get('name')} in workspace "
+                        f"{elsewhere.get('workspace_key')}; one of the two "
+                        "claims is wrong and nothing here can tell which, so "
+                        "both are left alone. Archive or switch the session "
+                        "that should not have it"
+                    )
                 continue
             agents_state.forget(driver_id)
             changed = True
@@ -890,6 +915,22 @@ class SessionRepair:
                 "re-render the launch; it still resumes that conversation"
             )
             return False
+        if not ConversationGuard(
+            self.store, registry=self.registry
+        ).launch_shape_is_ours(record, driver_id):
+            # Known here, but not ours to rewrite. Clearing the reference by
+            # re-rendering replaced a wrapper with the bundled command, and the
+            # same repair then found a launch this installation does render and
+            # let the bundled probe delete the conversation the session had
+            # moved to. The conflict is still reported; the command is not
+            # rebuilt out of drivers that are not this session's.
+            warnings.append(
+                f"active {driver_id} conversation ref belongs to "
+                f"{owner.get('name')}, and this session's launch is a command "
+                "this installation does not generate, so it cannot be "
+                "re-rendered here; it still resumes that conversation"
+            )
+            return False
         record["driver"] = driver.resolve(
             name=str(record.get("name") or ""),
             working_dir=str(record.get("working_dir") or self.store.workspace_key),
@@ -902,8 +943,27 @@ class SessionRepair:
         return True
 
     def refresh_driver(
-        self, record: dict[str, Any], actions: list[str], *, apply: bool
+        self,
+        record: dict[str, Any],
+        actions: list[str],
+        *,
+        apply: bool,
+        warnings: list[str] | None = None,
     ) -> None:
+        """Bring a launch this package generates back into line with today's.
+
+        It exists for the three ways our OWN rendering moves under a record: a
+        rename, a rehomed working directory, and a launch flag introduced since.
+
+        It must not touch anything else. Running straight after
+        `ConversationGuard.check`, it used to re-resolve every record from the
+        INVOKING registry — so the wrapper command the guard had just refused to
+        rewrite was replaced with the bundled one by the same repair, two lines
+        later. That is worse than either half alone: the next reconcile then
+        finds a launch this installation does render, `may_speak_for` says yes,
+        and the bundled probe deletes the live conversation the guard protected.
+        A wrapper keeps its command and the stalemate stays visible.
+        """
         driver_record = record.get("driver")
         if not isinstance(driver_record, dict):
             return
@@ -924,6 +984,17 @@ class SessionRepair:
             conversation_reference=reference,
         )
         if refreshed.get("launch_argv") == driver_record.get("launch_argv"):
+            return
+        if not ConversationGuard(
+            self.store, registry=self.registry
+        ).launch_shape_is_ours(record, driver_id):
+            if warnings is not None:
+                warnings.append(
+                    f"{driver_id} launch is a command this installation does not "
+                    "generate (a configured wrapper, or a record from another "
+                    "version); it is left as it is rather than rebuilt from the "
+                    "drivers resolved here"
+                )
             return
         record["driver"] = refreshed
         actions.append("driver: refreshed launch command")

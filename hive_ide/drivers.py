@@ -98,9 +98,12 @@ def rendered_destination(rendered: dict[str, Any]) -> tuple[str, str | None]:
     fresh told both collision guards there was nothing to collide over.
 
     A session named exactly after a conversation reaches the same UNKNOWN by the
-    same route, and is refused where it used to launch. That direction is
-    deliberate: the cost is one pathological name, and the cost of the other
-    direction is a second driver on a live conversation.
+    same route — under BOTH strategies, since a `--name <uuid>` is a second
+    conversation id in the command and no rule here separates it from a baked-in
+    selector — and is refused where it used to launch. That direction is
+    deliberate: the cost is one pathological name, which a human has to type
+    (adoption labels a session by title or preview, never by its reference), and
+    the cost of the other direction is a second driver on a live conversation.
     """
     resume = rendered.get("resume") if isinstance(rendered, dict) else None
     strategy = resume.get("strategy") if isinstance(resume, dict) else None
@@ -135,13 +138,55 @@ def rendered_destination(rendered: dict[str, Any]) -> tuple[str, str | None]:
         # that says it resumes by id and renders a command without one may be
         # resuming through something we cannot see, so neither answer is
         # evidence.
-        return (LAUNCH_RESUME, reference) if carries else (LAUNCH_UNKNOWN, None)
+        if not carries:
+            return (LAUNCH_UNKNOWN, None)
+        if not (resume.get("vouched", True) if isinstance(resume, dict) else True):
+            # The renderer does not vouch for its own resume command — see
+            # `CommandDriver.resume_vouched`. Declaring resume-by-id is not
+            # evidence when the template may name a conversation of its own.
+            return (LAUNCH_UNKNOWN, None)
+        if conversation_ids_in(argv) - {reference}:
+            # A SECOND conversation id, already in the command before we
+            # appended ours. `resume_argv: ["claude", "--resume", "B"]` renders
+            # `claude --resume B <A> --name <N>`: the argv carries A and the
+            # strategy says resume-by-id, so this used to promise A while the
+            # command resumes B and reads A as a prompt. No option list can
+            # catch it — the id is a bare positional, which is why
+            # `OVERRIDING_SELECTION_OPTIONS` sees nothing — and the declaration
+            # cannot be trusted over the command it renders.
+            return (LAUNCH_UNKNOWN, None)
+        return (LAUNCH_RESUME, reference)
     # `none`, or a strategy this version does not know. Fresh only if the command
     # does not carry the reference at all — a session NAMED after a conversation
     # and a configured command with the id baked in are the same two facts, and
     # no rule separates them, so both take the UNKNOWN that makes a collision
     # guard ask rather than assume.
     return (LAUNCH_UNKNOWN, None) if carries else (LAUNCH_FRESH, None)
+
+
+def conversation_ids_in(argv: Any) -> set[str]:
+    """Every conversation id a rendered command NAMES, as a value of its own.
+
+    Only a token that IS an id, or the value half of an OPTION written
+    `--flag=<id>`. The `=` split applies to a token that starts with `-` and
+    nothing else: a working directory ending in one (`-C /srv/job=<uuid>`) is not
+    a conversation the command names, and splitting every token on `=` read it as
+    one and refused a legitimate resume.
+
+    Ids that are not UUID-shaped are invisible here, so this cannot see a session
+    NAME baked in beside the reference; `resume_vouched` below is what refuses
+    that shape instead. The same bound `ConversationProbe.codex` already states,
+    for the same reason: nothing on disk can check a name either.
+    """
+    found: set[str] = set()
+    for part in argv or []:
+        token = str(part)
+        candidate = (
+            token.rpartition("=")[2] if token.startswith("-") and "=" in token else token
+        )
+        if ConversationProbe.UUID_RE.fullmatch(candidate):
+            found.add(candidate)
+    return found
 
 
 class CommandDriver:
@@ -158,6 +203,7 @@ class CommandDriver:
         capabilities: tuple[str, ...] = ("launch",),
         conversation_probe: str | None = None,
         launch_flags: list[str] | None = None,
+        resume_vouched: bool = True,
     ):
         self.id = driver_id
         self.label = label
@@ -168,6 +214,14 @@ class CommandDriver:
         self.name_argv = name_argv or []
         self.capabilities = capabilities
         self.conversation_probe = conversation_probe
+        # Does this package vouch for where this driver's resume command lands?
+        # True for the bundled drivers, whose templates it wrote. A DECLARED
+        # template can end in a bare positional, and nothing separates a
+        # subcommand (`codex resume`) from a selector baked in front of ours
+        # (`codex resume project-chat`, which resumes `project-chat` and reads
+        # our reference as its prompt). Undecidable, so unvouched — and the
+        # command then promises nothing rather than promising the wrong thing.
+        self.resume_vouched = resume_vouched
         # Flags every launch must carry, fresh or resumed. They go straight after
         # the command (and after a resume subcommand) so they bind to the TUI, and
         # are skipped when the configured command already has them.
@@ -198,6 +252,7 @@ class CommandDriver:
             "resume": {
                 "strategy": self.resume_strategy,
                 "reference": conversation_reference,
+                "vouched": self.resume_vouched,
             },
             "capabilities": list(self.capabilities),
         }
@@ -489,6 +544,18 @@ class DriverRegistry:
                 str(config.get("conversation_probe"))
                 if config.get("conversation_probe")
                 else None
+            ),
+            # Derived from the template's own shape, never declared: a key by
+            # which an author asserts "my resume command is exact" cannot make
+            # `claude --resume B <A>` resume A. A template whose last token is
+            # an option takes our reference as that option's value; one ending
+            # in a bare word may be taking its own selector there, and this
+            # package cannot tell which. The cost is that a wrapper mirroring
+            # `codex resume` is UNKNOWN and loses its wake; the cost the other
+            # way is a prompt delivered into the wrong conversation.
+            resume_vouched=not (
+                list(config.get("resume_argv") or [])
+                and not str(list(config.get("resume_argv"))[-1]).startswith("-")
             ),
         )
 

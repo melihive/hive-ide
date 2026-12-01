@@ -1,0 +1,78 @@
+{
+  "gate": "tests/test_activate_hooks.py tests/test_hook_stamp_two_sessions.py tests/test_plan_pane_activation.py tests/test_protocol.py",
+  "note": "hook scope: one session's hooks never fire for another's windows",
+  "mutants": [
+    {
+      "name": "hook staleness reads the SERVER-wide stamp again",
+      "file": "hive_ide/frame.py",
+      "old": "            [\"show-option\", \"-qv\", \"-t\", self.target, self.HOOKS_VERSION_OPTION]",
+      "new": "            [\"show-option\", \"-gvq\", \"@hive_ide_bound_version\"]"
+    },
+    {
+      "name": "the hooks stamp is written server-wide",
+      "file": "hive_ide/frame.py",
+      "old": "            [\"set-option\", \"-t\", self.target, self.HOOKS_VERSION_OPTION, __version__]",
+      "new": "            [\"set-option\", \"-g\", self.HOOKS_VERSION_OPTION, __version__]"
+    },
+    {
+      "name": "bind_keys never stamps this session's hooks",
+      "file": "hive_ide/frame.py",
+      "old": "        self.tmux(\n            [\"set-option\", \"-t\", self.target, self.HOOKS_VERSION_OPTION, __version__]\n        )",
+      "new": "        pass"
+    },
+    {
+      "name": "stale key bindings are not counted in the verdict",
+      "file": "hive_ide/frame.py",
+      "old": "                or (keys is not None and keys != __version__)",
+      "new": "                or False"
+    },
+    {
+      "name": "stale session hooks are not counted in the verdict",
+      "file": "hive_ide/frame.py",
+      "old": "                or (hooks is not None and hooks != __version__)",
+      "new": "                or False"
+    },
+    {
+      "name": "an unstamped server is treated as stale",
+      "file": "hive_ide/frame.py",
+      "old": "(hooks is not None and hooks != __version__)",
+      "new": "(hooks != __version__)"
+    },
+    {
+      "name": "the legacy stamp is read without attributing it to this session",
+      "file": "hive_ide/frame.py",
+      "old": "        names = [line.strip() for line in listed.stdout.splitlines() if line.strip()]\n        if len(names) != 1:\n            return \"\"",
+      "new": "        pass"
+    },
+    {
+      "name": "an unstamped session on a shared socket trusts a sibling's stamp",
+      "file": "hive_ide/frame.py",
+      "old": "        if len(names) != 1:",
+      "new": "        if False:"
+    },
+    {
+      "name": "migration drops the old stamp, hiding every stale server on the fleet",
+      "file": "hive_ide/frame.py",
+      "old": "    def _attributable_legacy_stamp(self) -> str:",
+      "new": "    def _attributable_legacy_stamp(self) -> str:\n        return \"\""
+    },
+    {
+      "name": "verify blames the hooks for stale key bindings",
+      "file": "hive_ide/cli.py",
+      "old": "        frame_hook_reasons.append(\n            \"this server's key bindings were written by \"\n            f\"{bindings['key_binding_version']}\"",
+      "new": "        frame_hook_reasons.append(\n            \"this session's hooks were written by \"\n            f\"{bindings['bound_version']}\""
+    },
+    {
+      "name": "the mismatched key-binding version is not exposed",
+      "file": "hive_ide/cli.py",
+      "old": "        \"frame_key_binding_version\": bindings[\"key_binding_version\"],\n",
+      "new": ""
+    },
+    {
+      "name": "the not-running result drops a key callers read",
+      "file": "hive_ide/frame.py",
+      "old": "                \"key_binding_version\": None,\n",
+      "new": ""
+    }
+  ]
+}

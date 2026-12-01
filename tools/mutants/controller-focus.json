@@ -1,0 +1,102 @@
+{
+  "gate": "tests/test_controller_focus.py tests/test_client_mirroring.py tests/test_attach_clients.py tests/test_window_hooks.py tests/test_tmux_integration.py",
+  "note": "which client's focus a controller follows, and pane mirroring",
+  "mutants": [
+    {
+      "name": "rank by creation again (the 2026-11-10 bug)",
+      "file": "hive_ide/frame.py",
+      "old": "        clients.sort(key=Frame._client_rank, reverse=True)",
+      "new": "        clients.sort(key=lambda c: (c.get('created_epoch') or 0, c.get('pid') or 0), reverse=True)"
+    },
+    {
+      "name": "drop attention from the rank",
+      "file": "hive_ide/frame.py",
+      "old": "            1 if client.get(\"attention\") else 0,",
+      "new": "            0,"
+    },
+    {
+      "name": "drop focus from the rank",
+      "file": "hive_ide/frame.py",
+      "old": "            1 if client.get(\"focused\") else 0,",
+      "new": "            0,"
+    },
+    {
+      "name": "drop activity from the rank",
+      "file": "hive_ide/frame.py",
+      "old": "            client.get(\"last_active_epoch\") or 0,",
+      "new": "            0,"
+    },
+    {
+      "name": "stop reporting the focused flag",
+      "file": "hive_ide/frame.py",
+      "old": "                    \"focused\": \"focused\" in flags.split(\",\"),",
+      "new": "                    \"focused\": False,"
+    },
+    {
+      "name": "an unset attention option matches the first client",
+      "file": "hive_ide/frame.py",
+      "old": "                    \"attention\": bool(attention) and name == attention,",
+      "new": "                    \"attention\": name.startswith(attention),"
+    },
+    {
+      "name": "attention is never read",
+      "file": "hive_ide/frame.py",
+      "old": "        attention = self.attention_client()",
+      "new": "        attention = \"\""
+    },
+    {
+      "name": "the hooks do not stamp the client tmux named",
+      "file": "hive_ide/frame.py",
+      "old": "            return f\"{stamp} ; run-shell -b {shlex.quote(command)}\"",
+      "new": "            return f\"run-shell -b {shlex.quote(command)}\""
+    },
+    {
+      "name": "stamp without -F, storing the literal format",
+      "file": "hive_ide/frame.py",
+      "old": "            f\"set-option -F -t {shlex.quote(self.target)} \"",
+      "new": "            f\"set-option -t {shlex.quote(self.target)} \""
+    },
+    {
+      "name": "stamp the departing client on detach too",
+      "file": "hive_ide/frame.py",
+      "old": "                \"client-detached\",\n                f\"run-shell -b {shlex.quote(elect + '; ' + relayout_window)}\",",
+      "new": "                \"client-detached\",\n                attention_hook(elect + \"; \" + relayout_window),"
+    },
+    {
+      "name": "unset client-focus-in instead of hooking it",
+      "file": "hive_ide/frame.py",
+      "old": "                \"client-focus-in\",\n                attention_hook(focus_elect),",
+      "new": "                \"-u\",\n                \"client-focus-in\","
+    },
+    {
+      "name": "unset client-active instead of hooking it",
+      "file": "hive_ide/frame.py",
+      "old": "                \"client-active\",\n                attention_hook(focus_elect),",
+      "new": "                \"-u\",\n                \"client-active\","
+    },
+    {
+      "name": "attention hooks elect without asking for a relayout",
+      "file": "hive_ide/frame.py",
+      "old": "                \"--relayout-on-change\",\n",
+      "new": ""
+    },
+    {
+      "name": "attention hooks relay out unconditionally (the 1.0.86 storm)",
+      "file": "hive_ide/frame.py",
+      "old": "            return f\"{stamp} ; run-shell -b {shlex.quote(command)}\"",
+      "new": "            return f\"{stamp} ; run-shell -b {shlex.quote(command + '; ' + relayout_window)}\""
+    },
+    {
+      "name": "promotion never relays the frame out",
+      "file": "hive_ide/clients.py",
+      "old": "        if before is not None and controller is not None and before != [controller]:\n            IdeClients._relayout(store, socket)",
+      "new": "        if False:\n            IdeClients._relayout(store, socket)"
+    },
+    {
+      "name": "relayout on every election, changed or not",
+      "file": "hive_ide/clients.py",
+      "old": "        if before is not None and controller is not None and before != [controller]:",
+      "new": "        if controller is not None:"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "gate": "tests/test_terminal_type.py",
+  "note": "TERM normalization and the diagnosis of an unusable terminal",
+  "mutants": [
+    {
+      "name": "cli.py: drop the normalization at entry",
+      "file": "hive_ide/cli.py",
+      "old": "    terminal.normalize_environment()\n",
+      "new": "",
+      "gate": "tests/test_terminal_type.py::test_the_cli_settles_term_before_anything_can_reach_tmux"
+    },
+    {
+      "name": "terminal.py: accept any entry that exists, ignoring capabilities",
+      "file": "hive_ide/terminal.py",
+      "old": "return probe.returncode == 0 and bool(probe.stdout)",
+      "new": "return subprocess.run([\"infocmp\", term], capture_output=True).returncode == 0",
+      "gate": "tests/test_terminal_type.py::test_dumb_has_an_entry_and_is_still_not_usable"
+    },
+    {
+      "name": "terminal.py: never fall back, keep whatever was inherited",
+      "file": "hive_ide/terminal.py",
+      "old": "    for candidate in (inherited, *FALLBACKS):",
+      "new": "    for candidate in (inherited,):",
+      "gate": "tests/test_terminal_type.py::test_resolve_falls_back_when_the_inherited_term_is_unusable"
+    },
+    {
+      "name": "frame.py: drop the terminal diagnosis, report per-session again",
+      "file": "hive_ide/frame.py",
+      "old": "            if \"unsuitable terminal\" in reasons:",
+      "new": "            if False:",
+      "gate": "tests/test_terminal_type.py::test_open_blames_the_terminal_not_the_sessions"
+    },
+    {
+      "name": "cli.py: leave terminal findings out of the ok verdict",
+      "file": "hive_ide/cli.py",
+      "old": "            and not terminal_findings\n",
+      "new": "",
+      "gate": "tests/test_terminal_type.py::test_verify_reports_an_unusable_terminal_and_fails_on_it"
+    },
+    {
+      "name": "cli.py: treat \"cannot tell\" as a broken terminal again",
+      "file": "hive_ide/cli.py",
+      "old": "        if not terminal.can_probe() or terminal.is_usable(current_term)",
+      "new": "        if terminal.is_usable(current_term)",
+      "gate": "tests/test_terminal_type.py::test_verify_stays_quiet_when_it_cannot_tell"
+    },
+    {
+      "name": "cli.py: claim no fallback exists without checking",
+      "file": "hive_ide/cli.py",
+      "old": "                if terminal_alternative",
+      "new": "                if False",
+      "gate": "tests/test_terminal_type.py::test_verify_names_the_terminal_this_host_does_have"
+    }
+  ]
+}
