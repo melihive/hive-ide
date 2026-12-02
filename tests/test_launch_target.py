@@ -1649,6 +1649,7 @@ def test_the_queued_pane_is_told_the_whole_launch_without_changing_the_old_answe
     assert env["HIVE_IDE_LAUNCH_REFERENCE"] == REF
     assert json.loads(env["HIVE_IDE_LAUNCH_JSON"]) == {
         "v": 1, "kind": LAUNCH_RESUME, "driver": "claude", "names": [REF],
+        "session": record["id"],
     }
 
     # A command that names two: the OLD variable still carries only the one the
@@ -1862,18 +1863,42 @@ def test_a_payload_this_gate_cannot_read_falls_back_to_the_one_it_can(
         classmethod(lambda cls, ref, **kw: [_holding(7171, ref)] if ref == REF else []),
     )
 
-    for payload in (
-        "{not json",
-        '{"v":2,"kind":"resume","driver":"claude","names":["x"]}',
-        '{"v":1,"kind":"resume","names":["x"]}',          # no driver to key on
-        '{"v":1,"kind":"resume","driver":"claude","names":[]}',
-        '{"v":1,"kind":"","driver":"claude","names":["x"]}',
-        "[]",
+    # Each payload differs from a VALID one in exactly one way, so each case is
+    # rejected for the reason it is about. Varying two things at once is how a
+    # test like this stops observing: every case then fails the first check it
+    # reaches, and the later ones are never exercised at all.
+    import json
+
+    whole = {
+        "v": 1,
+        "kind": LAUNCH_RESUME,
+        "driver": "claude",
+        "names": [REF],
+        "session": record["id"],
+    }
+    for note, payload in (
+        ("not json at all", "{not json"),
+        ("not an object", "[]"),
+        ("a version this gate does not know", json.dumps({**whole, "v": 2})),
+        ("no kind to apply", json.dumps({**whole, "kind": ""})),
+        ("nothing in it to ask about", json.dumps({**whole, "names": []})),
+        ("a name that is not a string", json.dumps({**whole, "names": [None]})),
+        ("frozen for another pane", json.dumps({**whole, "session": "not-this-pane"})),
+        ("disagreeing with the scalar", json.dumps({**whole, "names": [OTHER]})),
     ):
         monkeypatch.setenv("HIVE_IDE_LAUNCH_JSON", payload)
         reason = launch_gate.held_conversation_reason()
-        assert reason and "7171" in reason, (payload, reason)
-        assert "x" not in reason, payload
+        assert reason and "7171" in reason, (note, reason)
+        assert REF[:8] in reason, (note, reason)
+
+    # The control: the SAME payload, whole, is read — otherwise every case above
+    # passes because nothing is ever read.
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_JSON", json.dumps(whole))
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_REFERENCE", "")
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "7171" in reason, (
+        "with an empty scalar, only the payload can produce this refusal"
+    )
 
 
 def test_a_reference_that_is_not_uuid_shaped_round_trips_to_the_gate(
@@ -1910,11 +1935,176 @@ def test_a_reference_that_is_not_uuid_shaped_round_trips_to_the_gate(
     assert json.loads(env["HIVE_IDE_LAUNCH_JSON"])["names"] == [named]
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    # Asked of the STORE, not of the process table: `ConversationHolders._selects`
+    # needs the reference to be one whitespace-delimited token of a `ps` command,
+    # which a reference containing a space can never be — so faking `holders`
+    # here would assert a refusal the real matcher cannot make. Ownership
+    # compares the whole string and handles it exactly.
+    rival = _session(store, "B", registry.get("codex"), named)
+    # The claim written directly: `create_session` only claims a conversation it
+    # has the authority to speak for, and a driver configured in this test has
+    # no verifiable one. What is under test here is the protocol carrying a
+    # reference a separated list would split, not how a claim comes to exist.
+    rival["agents"] = {"resume_ids": {"codex": named}}
+    store.write("sessions", rival["id"], rival)
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "B" in reason, reason
+    assert named in reason or named[:8] in reason, reason
+
+
+# --- what the technical review of this change set found ---
+
+
+def test_a_command_that_resumes_while_declaring_nothing_is_still_asked_about(
+    store, monkeypatch
+):
+    """`command = ["claude", "--resume", B]` with `resume_strategy` left at none.
+
+    The stored reference is A and the rendered argv does not carry it, so
+    nothing corroborates a resume and the renderer answers FRESH — correctly,
+    because this command does not resume A. It resumes B, and scoping the id
+    scan to an unestablished destination left B with no candidate at all: the
+    guards asked about nothing and the launch went ahead on someone else's
+    conversation.
+    """
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "claude",
+        {"command": ["claude", "--resume", OTHER], "capabilities": ["launch"]},
+    )
+    record = _session(store, "A", registry.get("claude"), REF)
+    frame = _frame(store, monkeypatch, registry)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+
+    target = frame.select_launch(record)
+    assert target.kind == LAUNCH_FRESH, "it genuinely does not resume the stored one"
+    assert target.collides_with() == (OTHER,), "but it does name the one it resumes"
+
+    _session(store, "B", bundled_drivers()["claude"], OTHER)
+    with pytest.raises(HeldConversationError):
+        frame.refuse_owned_conversation(record, target)
+
+
+def test_a_session_named_after_another_conversation_still_resumes_its_own(
+    store, monkeypatch, claude_store
+):
+    """`claude --resume A --name <B>` resumes A. B is this session's own label.
+
+    The display name puts a second conversation id in the argv, which is why the
+    renderer answers UNKNOWN for it — and scanning that argv for candidates then
+    refused an ordinary resume because somebody else was on the conversation
+    this session is merely NAMED after. The name is generated here, so excluding
+    it needs no knowledge of anybody's CLI.
+    """
+    _transcript(claude_store, REF)
+    record = _session(store, OTHER, bundled_drivers()["claude"], REF)
+    frame = _frame(store, monkeypatch)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    assert record["driver"]["launch_argv"][-2:] == ["--name", OTHER], "the premise"
+    _session(store, "B", bundled_drivers()["claude"], OTHER)   # and B is owned
+
+    target = frame.select_launch(record)
+
+    assert target.collides_with() == (REF,), "what it joins, never what it is called"
+    frame.prepare_agent_launch(record)          # must not raise
+
+
+def test_a_payload_inherited_from_another_launch_does_not_answer_for_this_one(
+    store, monkeypatch, claude_store
+):
+    """The gate `exec`s the driver with its own environment still set.
+
+    So a tmux server started from an agent pane hands this payload to panes it
+    spawns later, and a pane built by an older frame — which sets only the
+    scalar — would prefer that inherited payload over the answer its own frame
+    gave it, asking about a conversation this launch never named. Two things
+    make a payload this pane's own: the session it was frozen for, and agreement
+    with the scalar beside it.
+    """
+    import json
+
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(store.home))
+    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", str(store.workspace_key))
+    monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
     monkeypatch.setattr(
         ConversationHolders,
         "holders",
-        classmethod(lambda cls, ref, **kw: [_holding(8181, ref)] if ref == named else []),
+        classmethod(lambda cls, ref, **kw: [_holding(3131, ref)] if ref == OTHER else []),
+    )
+
+    # An older frame queued this pane for OTHER. The payload left in the
+    # environment names REF — the same session, a different launch.
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_REFERENCE", OTHER)
+    monkeypatch.setenv(
+        "HIVE_IDE_LAUNCH_JSON",
+        json.dumps({
+            "v": 1, "kind": LAUNCH_RESUME, "driver": "claude",
+            "names": [REF], "session": record["id"],
+        }),
     )
 
     reason = launch_gate.held_conversation_reason()
-    assert reason and "8181" in reason, reason
+    assert reason and "3131" in reason, reason
+
+    # And a payload frozen for a DIFFERENT session answers for nothing at all.
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_REFERENCE", "")
+    monkeypatch.setenv(
+        "HIVE_IDE_LAUNCH_JSON",
+        json.dumps({
+            "v": 1, "kind": LAUNCH_RESUME, "driver": "claude",
+            "names": [OTHER], "session": "a-pane-this-is-not",
+        }),
+    )
+    assert launch_gate.held_conversation_reason() is None, (
+        "its own frame said this launch joins nothing, and that is the answer"
+    )
+
+
+def test_a_record_with_no_driver_keeps_the_check_that_needs_no_driver(
+    store, monkeypatch, claude_store
+):
+    """Ownership is keyed on a driver. The process table is not.
+
+    Rejecting a payload whose driver is empty threw the frozen names away with
+    it — and the scalar for such a record is empty too, because there is no
+    destination to put in it — so a launch with a live driver already on the
+    conversation its command names was released.
+    """
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    broken = store.read("sessions", record["id"])
+    broken["driver"] = {
+        "launch_argv": ["claude", "--resume", OTHER],
+        "capabilities": ["launch"],
+    }
+    store.write("sessions", record["id"], broken)
+    frame = _frame(store, monkeypatch)
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(ConversationHolders, "holders", classmethod(lambda cls, ref, **kw: []))
+
+    env = _queued_pane_env(frame, store.read("sessions", record["id"]), store, monkeypatch)
+    assert env["HIVE_IDE_LAUNCH_REFERENCE"] == "", (
+        "the premise: there is no destination for the older variable to carry"
+    )
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    from hive_ide import launch_gate
+
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: [_holding(2121, ref)] if ref == OTHER else []),
+    )
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "2121" in reason, reason

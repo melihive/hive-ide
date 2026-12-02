@@ -140,7 +140,7 @@ class IdeLaunchGate:
             self._sleep(min(self.POLL_SECONDS, remaining))
 
 
-def _frozen_launch() -> dict | None:
+def _frozen_launch(session: str | None, declared: str | None) -> dict | None:
     """The launch this pane's frame froze for the gate, or None when there is none.
 
     `HIVE_IDE_LAUNCH_JSON` carries the whole launch — its kind, its driver and
@@ -150,11 +150,23 @@ def _frozen_launch() -> dict | None:
     ownership is keyed on `(driver, reference)`, which a `switch-driver` during
     the wait would otherwise have the gate answer from the reloaded record.
 
-    Anything unreadable, malformed, from a version this gate does not know, or
-    missing a half the check needs resolves to None — which falls back to the
-    scalar protocol below, exactly as if the frame had never set it. This module
-    stands between the user and their agent: an unparsable payload is a reason to
-    check less, never a reason to lose a launch.
+    Two things make a payload this pane's own, and both are checked, because the
+    gate `exec`s the driver with its own environment still set: a tmux server
+    started from an agent pane passes this on to panes it spawns later, and a
+    pane whose frame speaks only the scalar protocol would otherwise prefer that
+    inherited payload over the answer its own frame gave it.
+
+    - the SESSION it was frozen for has to be this pane's;
+    - and where the scalar names a conversation, the payload has to agree with
+      it. A frame that writes the payload writes both from one selection, so
+      disagreement means they came from different launches.
+
+    Anything unreadable, malformed, from a version this gate does not know, not
+    frozen for this pane, or disagreeing with the scalar resolves to None —
+    which falls back to the scalar protocol below, exactly as if the frame had
+    never set it. This module stands between the user and their agent: an
+    unparsable payload is a reason to check less, never a reason to lose a
+    launch.
 
     `json` is imported HERE rather than at module scope: this is the first thing
     that runs in an agent pane and every import is paid once per pane, while this
@@ -174,15 +186,23 @@ def _frozen_launch() -> dict | None:
     kind, driver, names = payload.get("kind"), payload.get("driver"), payload.get("names")
     if not isinstance(kind, str) or not kind:
         return None
-    # Both halves of the ownership key have to be frozen, or the lookup asks the
-    # store about a pair this launch never had.
-    if not isinstance(driver, str) or not driver:
-        return None
+    if payload.get("session") != session or not session:
+        return None     # frozen for another pane, or inherited from one
     if not isinstance(names, list) or not names:
         return None     # asked and answered: this launch joins no conversation
     if not all(isinstance(name, str) and name for name in names):
         return None
-    return {"kind": kind, "driver": driver, "names": names}
+    if declared and names[0] != declared:
+        return None     # the two variables disagree; the scalar is the older
+    # A driver is what the OWNERSHIP key needs, and a record can be missing one.
+    # Rejecting the whole payload for that threw away the frozen names with it
+    # and left the process check — which needs no driver at all — with nothing to
+    # ask about. An absent driver means no owner lookup, and nothing more.
+    return {
+        "kind": kind,
+        "driver": driver if isinstance(driver, str) else "",
+        "names": names,
+    }
 
 
 def _release_refusal(frame, record, target, *, owned: bool) -> str | None:
@@ -242,7 +262,9 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
     - `HIVE_IDE_LAUNCH_JSON` — the whole launch (`_frozen_launch`). Both guards
       run: the KIND keeps an attach's background-host exemption, so it is legal
       against its own host and still refused by an unrelated holder, and the
-      frozen DRIVER lets ownership be asked about the pair this launch has.
+      frozen DRIVER lets ownership be asked about the pair this launch has — and
+      where a record has no driver at all, the process check still runs on the
+      frozen names while ownership simply does not apply.
     - `HIVE_IDE_LAUNCH_REFERENCE` — one conversation, from a frame that speaks
       only the scalar protocol. HOLDERS only: the driver half of the ownership
       key is not frozen in that pairing, and a `switch-driver` during the wait
@@ -272,7 +294,8 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
         )
         # An explicit argument IS the scalar protocol: a caller stating one
         # reference, which is how `main` is driven in a test.
-        frozen = _frozen_launch() if reference is None else None
+        session = os.environ.get("HIVE_IDE_SESSION_ID")
+        frozen = _frozen_launch(session, declared) if reference is None else None
         if frozen is None and declared == "":
             return None
         store = StateStore(
@@ -293,7 +316,7 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
                 record,
                 LaunchTarget(
                     frozen["kind"],
-                    frozen["driver"],
+                    frozen["driver"] or None,
                     None if unknown else primary,
                     primary if unknown else None,
                     (),

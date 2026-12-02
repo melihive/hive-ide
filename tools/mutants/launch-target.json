@@ -17,6 +17,10 @@
     {
       "name": "the-direct-chat-path-keeps-the-prompt-it-delivered",
       "reason": "frame.py - pinned a clear that no longer exists: the direct path delivers no one-shot input, so there is nothing to clear. 'the direct chat path carries the one-shot inputs again' pins that instead - and is itself retired above."
+    },
+    {
+      "name": "an established destination contributes its argv's ids too",
+      "reason": "Retired 2026-12-02 - pinned the scan being scoped to an UNKNOWN destination, which the technical review of the same change showed to be the defect: a configured `command` of `[\"claude\", \"--resume\", B]` with `resume_strategy: none` classifies as FRESH and resumes B, and the scoping left it with no candidate at all. 'the id scan is scoped to an unestablished destination again' pins the removal."
     }
   ],
   "mutants": [
@@ -269,20 +273,14 @@
     {
       "name": "the guards are told only about the destination again",
       "file": "hive_ide/frame.py",
-      "old": "        named = (\n            tuple(sorted(conversation_ids_in(driver.get(\"launch_argv\"))))\n            if kind == LAUNCH_UNKNOWN\n            else ()\n        )",
-      "new": "        named = ()"
+      "old": "        named = tuple(\n            sorted(\n                conversation_ids_in(driver.get(\"launch_argv\"))",
+      "new": "        named = ()\n        _unused = (\n            sorted(\n                conversation_ids_in(driver.get(\"launch_argv\"))"
     },
     {
       "name": "the id scan reads the command the prompt rode on",
       "file": "hive_ide/frame.py",
-      "old": "            tuple(sorted(conversation_ids_in(driver.get(\"launch_argv\"))))",
-      "new": "            tuple(sorted(conversation_ids_in(argv)))"
-    },
-    {
-      "name": "an established destination contributes its argv's ids too",
-      "file": "hive_ide/frame.py",
-      "old": "            if kind == LAUNCH_UNKNOWN\n            else ()",
-      "new": "            if True\n            else ()"
+      "old": "                conversation_ids_in(driver.get(\"launch_argv\"))",
+      "new": "                conversation_ids_in(argv)"
     },
     {
       "name": "the owner guard stops at the conversation it is about",
@@ -343,6 +341,36 @@
       "file": "hive_ide/launch_gate.py",
       "old": "    if not isinstance(names, list) or not names:",
       "new": "    if not isinstance(names, list):"
+    },
+    {
+      "name": "the id scan is scoped to an unestablished destination again",
+      "file": "hive_ide/frame.py",
+      "old": "        named = tuple(\n            sorted(\n                conversation_ids_in(driver.get(\"launch_argv\"))",
+      "new": "        named = () if kind != LAUNCH_UNKNOWN else tuple(\n            sorted(\n                conversation_ids_in(driver.get(\"launch_argv\"))"
+    },
+    {
+      "name": "the name this renderer generated is a collision candidate",
+      "file": "hive_ide/frame.py",
+      "old": "                - {destination, str(record.get(\"name\") or \"\")}",
+      "new": "                - {destination}"
+    },
+    {
+      "name": "an inherited payload answers for whatever pane finds it",
+      "file": "hive_ide/launch_gate.py",
+      "old": "    if payload.get(\"session\") != session or not session:",
+      "new": "    if False:"
+    },
+    {
+      "name": "a payload that contradicts the scalar beside it is preferred",
+      "file": "hive_ide/launch_gate.py",
+      "old": "    if declared and names[0] != declared:",
+      "new": "    if False:"
+    },
+    {
+      "name": "a payload with no driver is thrown away whole again",
+      "file": "hive_ide/launch_gate.py",
+      "old": "    if not isinstance(names, list) or not names:",
+      "new": "    if not isinstance(names, list) or not names or not isinstance(driver, str) or not driver:"
     }
   ]
 }

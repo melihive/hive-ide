@@ -1311,7 +1311,7 @@ class Frame:
             f"HIVE_IDE_SOURCE={source.get('kind') or 'stable'}",
         ]
         if gate is not None:
-            env.extend(self._gate_environment(gate))
+            env.extend(self._gate_environment(record, gate))
         hive = (record.get("host") or {}).get("hive") or {}
         repo = hive.get("repo")
         if isinstance(repo, str) and repo:
@@ -1327,7 +1327,9 @@ class Frame:
             env.extend(["-e", f"HIVE_IDE_PANE_ROLE={role}", "-e", "HIVE_IDE_PANE_LEASE="])
         return env
 
-    def _gate_environment(self, target: LaunchTarget) -> list[str]:
+    def _gate_environment(
+        self, record: dict[str, Any], target: LaunchTarget
+    ) -> list[str]:
         """What a queued launch tells the gate about itself.
 
         A staggered launch is `exec`ed many seconds after the frame chose its
@@ -1358,7 +1360,9 @@ class Frame:
         by an unrelated holder; the DRIVER id, because ownership is keyed on
         `(driver, reference)` and a `switch-driver` during the wait would
         otherwise have the gate ask the store about a pair this launch never
-        had; and every conversation the command names, in `collides_with` order.
+        had; every conversation the command names, in `collides_with` order; and
+        the SESSION it was frozen for, so an inherited copy cannot answer for a
+        pane it does not belong to.
         One versioned value rather than three flat ones: a reference is not
         guaranteed to be UUID-shaped or even space-free, so a list needs an
         encoding, and one payload is one thing for the reader to validate. The
@@ -1370,6 +1374,13 @@ class Frame:
             "kind": target.kind,
             "driver": target.driver_id or "",
             "names": list(target.collides_with()),
+            # Which pane this was frozen for. The gate `exec`s the driver with
+            # its own environment still set, so a tmux server started from an
+            # agent pane hands this payload on to panes it spawns later — and a
+            # pane built by an older frame sets only the scalar, leaving the
+            # inherited payload as the richer-looking answer to a question it
+            # was never frozen for.
+            "session": str(record.get("id") or ""),
         }
         primary = (
             ""
@@ -2510,25 +2521,37 @@ class Frame:
             if deliver_inputs
             else self._agent_argv(record)
         )
-        # Every id the STORED command names, for a destination this
-        # installation could not establish. `conversation_ids_in` reads only a
+        # Every id the STORED command names. `conversation_ids_in` reads only a
         # token that IS an id or the value half of `--flag=<id>`, and the stored
         # argv is the command before this frame appends a one-shot prompt — so a
-        # prompt or a path that merely quotes a conversation id is not evidence
-        # that this launch can reach it. An established RESUME names its
-        # destination and nothing else; a FRESH command provably starts a new
-        # conversation, and refusing it because its session NAME equals some
-        # other session's id would be a guess, not a collision.
+        # prompt that merely quotes a conversation id is not evidence that this
+        # launch can reach it.
         #
-        # The known bound: a CONFIGURED command with a selector baked in and no
-        # stored reference at all classifies as FRESH, so its selector is not
-        # asked about here. Separating a configured literal from a generated
-        # name needs the per-driver option knowledge the `-c` task carries, and
-        # guessing in either direction costs more than it buys.
-        named = (
-            tuple(sorted(conversation_ids_in(driver.get("launch_argv"))))
-            if kind == LAUNCH_UNKNOWN
-            else ()
+        # Asked of EVERY kind, not only an unestablished destination. A
+        # configured `command` of `["claude", "--resume", B]` with
+        # `resume_strategy: none` classifies as FRESH — the stored reference is
+        # not in the rendered argv, so nothing corroborates a resume — while the
+        # command resumes B all the same. Scoping the scan to UNKNOWN left that
+        # launch with no candidates at all.
+        #
+        # Minus the name this renderer generated: `claude --resume A --name <B>`
+        # is a session NAMED after some other conversation, which the display
+        # name puts in the argv while the command provably resumes A. The name
+        # is ours, so excluding it needs no driver-CLI knowledge — and without
+        # the exclusion an ordinary resume was refused because somebody else was
+        # on the conversation this session is merely named after.
+        #
+        # The known bound: an id that is not UUID-shaped is invisible to the
+        # scan, so a `resume_argv` of `["codex", "resume", "project-chat"]`
+        # names a conversation nothing here can see. Finding which positional of
+        # a driver's own CLI is a session selector needs the per-driver option
+        # knowledge the `-c` task carries; `resume_vouched` already stops such a
+        # driver promising anything.
+        named = tuple(
+            sorted(
+                conversation_ids_in(driver.get("launch_argv"))
+                - {destination, str(record.get("name") or "")}
+            )
         )
         return LaunchTarget(
             kind, driver_id, destination, carried, tuple(argv), named
