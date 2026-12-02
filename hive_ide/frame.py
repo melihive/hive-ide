@@ -24,6 +24,7 @@ from .drivers import (
     LAUNCH_RESUME,
     LAUNCH_UNKNOWN,
     DriverRegistry,
+    conversation_ids_in,
     rendered_destination,
 )
 from .errors import HeldConversationError, HiveIdeError, UsageError
@@ -64,13 +65,29 @@ class LaunchTarget:
     #: reach it. Not a destination, and never a claim.
     carried: str | None
     argv: tuple[str, ...]
+    #: Every conversation id the STORED command names, set only where the
+    #: destination could not be established. A command this installation cannot
+    #: interpret may name a conversation beside the one it carries — a
+    #: `resume_argv` with an id baked in renders `claude --resume B <A>`, which
+    #: resumes B and reads A as a prompt — and a guard that asks only about the
+    #: one the record carries never asks who is on B.
+    #:
+    #: Read from the stored argv, never from the rendered command, and only for
+    #: an unestablished destination. Both bounds are there to keep user data out
+    #: of refusal evidence: the frame appends the one-shot prompt to the rendered
+    #: argv, so a prompt that is itself a conversation id would otherwise refuse
+    #: a launch that merely QUOTES one, and a session display name equal to an id
+    #: would refuse an ordinary fresh `claude --name <id>` that provably starts a
+    #: new conversation.
+    named: tuple[str, ...] = ()
 
     def carries_a_prompt(self) -> bool:
         """Can a one-shot prompt ride on this command? Not on an attach."""
         return self.kind != LAUNCH_ATTACH
 
-    def collides_with(self) -> str | None:
-        """The conversation a collision guard must ask about.
+    def collides_with(self) -> tuple[str, ...]:
+        """Every conversation a collision guard must ask about, the one this
+        launch is ABOUT first.
 
         The established destination where there is one. Where there is none
         because the command cannot be interpreted, what it carries — refusing on
@@ -79,8 +96,16 @@ class LaunchTarget:
         A command known to be FRESH carries nothing for a guard to act on, which
         is the refusal this removes: an ordinary new `claude` was refused because
         some other process held a reference the launch would not have resumed.
+
+        Then every OTHER conversation the command names, sorted so a refusal is
+        the same one twice. Plural because one command can name two: the primary
+        is the conversation the launch is about and the one a refusal should
+        mention first, and the rest are reachable all the same.
         """
-        return self.reference or self.carried
+        primary = self.reference or self.carried
+        ordered = [primary] if primary else []
+        ordered.extend(sorted(set(self.named) - {primary}))
+        return tuple(ordered)
 
 
 class Frame:
@@ -1264,7 +1289,7 @@ class Frame:
         record: dict[str, Any],
         *,
         role: str | None = None,
-        gate_reference: str | None = None,
+        gate: LaunchTarget | None = None,
     ) -> list[str]:
         source = record.get("source") or {}
         env = [
@@ -1285,14 +1310,8 @@ class Frame:
             "-e",
             f"HIVE_IDE_SOURCE={source.get('kind') or 'stable'}",
         ]
-        if gate_reference is not None:
-            # The conversation the FROZEN command goes to, for the holder
-            # re-check the launch gate makes at the end of its wait. Asking the
-            # record there asks about a session that may have moved on during
-            # the wait, while the command about to be `exec`ed has not. Set even
-            # when EMPTY, so the gate can tell a considered "nothing to check"
-            # from an older frame that carried no answer at all.
-            env.extend(["-e", f"HIVE_IDE_LAUNCH_REFERENCE={gate_reference}"])
+        if gate is not None:
+            env.extend(self._gate_environment(record, gate))
         hive = (record.get("host") or {}).get("hive") or {}
         repo = hive.get("repo")
         if isinstance(repo, str) and repo:
@@ -1307,6 +1326,74 @@ class Frame:
         if role:
             env.extend(["-e", f"HIVE_IDE_PANE_ROLE={role}", "-e", "HIVE_IDE_PANE_LEASE="])
         return env
+
+    def _gate_environment(
+        self, record: dict[str, Any], target: LaunchTarget
+    ) -> list[str]:
+        """What a queued launch tells the gate about itself.
+
+        A staggered launch is `exec`ed many seconds after the frame chose its
+        command, so the gate re-checks for a holder — and now for an owner — at
+        the end of its wait. Asking the RECORD there asks about a session that
+        may have moved on during the wait, while the command about to be
+        `exec`ed has not, so the launch states itself here instead.
+
+        It travels in the ENVIRONMENT, never as an argument: a session pinned to
+        an older package source runs an older gate, whose parser exits 2 on a
+        flag it has never seen — after the shell has already `exec`ed it, so the
+        pane would close with no agent. An unknown environment variable is
+        ignored instead, which is what makes this additive.
+
+        Two variables, because two gates read them:
+
+        `HIVE_IDE_LAUNCH_REFERENCE` is unchanged and stays byte-for-byte what
+        every released gate already expects: the one conversation to ask about,
+        EMPTY for an attach (an attach joins its own background host on purpose,
+        and labelling it a resume to an older gate refused it against that very
+        host) and empty for a launch that joins none. It is derived from
+        `reference or carried` rather than from the first of `collides_with`, so
+        a newly discovered second id never becomes the thing an older gate asks
+        about.
+
+        `HIVE_IDE_LAUNCH_JSON` is the whole frozen launch for a gate that knows
+        it: the kind, so an attach keeps its host exemption and is still refused
+        by an unrelated holder; the DRIVER id, because ownership is keyed on
+        `(driver, reference)` and a `switch-driver` during the wait would
+        otherwise have the gate ask the store about a pair this launch never
+        had; every conversation the command names, in `collides_with` order; and
+        the SESSION it was frozen for, so an inherited copy cannot answer for a
+        pane it does not belong to.
+        One versioned value rather than three flat ones: a reference is not
+        guaranteed to be UUID-shaped or even space-free, so a list needs an
+        encoding, and one payload is one thing for the reader to validate. The
+        attach's FULL reference reaches the gate only here — its argv carries an
+        abbreviated form, which is why the gate cannot re-derive this.
+        """
+        payload = {
+            "v": 1,
+            "kind": target.kind,
+            "driver": target.driver_id or "",
+            "names": list(target.collides_with()),
+            # Which pane this was frozen for. The gate `exec`s the driver with
+            # its own environment still set, so a tmux server started from an
+            # agent pane hands this payload on to panes it spawns later — and a
+            # pane built by an older frame sets only the scalar, leaving the
+            # inherited payload as the richer-looking answer to a question it
+            # was never frozen for.
+            "session": str(record.get("id") or ""),
+        }
+        primary = (
+            ""
+            if target.kind == LAUNCH_ATTACH
+            else (target.reference or target.carried or "")
+        )
+        return [
+            "-e",
+            f"HIVE_IDE_LAUNCH_REFERENCE={primary}",
+            "-e",
+            "HIVE_IDE_LAUNCH_JSON="
+            + json.dumps(payload, separators=(",", ":"), sort_keys=True),
+        ]
 
     def _driver_argv(
         self,
@@ -2434,7 +2521,41 @@ class Frame:
             if deliver_inputs
             else self._agent_argv(record)
         )
-        return LaunchTarget(kind, driver_id, destination, carried, tuple(argv))
+        # Every id the STORED command names. `conversation_ids_in` reads only a
+        # token that IS an id or the value half of `--flag=<id>`, and the stored
+        # argv is the command before this frame appends a one-shot prompt — so a
+        # prompt that merely quotes a conversation id is not evidence that this
+        # launch can reach it.
+        #
+        # Asked of EVERY kind, not only an unestablished destination. A
+        # configured `command` of `["claude", "--resume", B]` with
+        # `resume_strategy: none` classifies as FRESH — the stored reference is
+        # not in the rendered argv, so nothing corroborates a resume — while the
+        # command resumes B all the same. Scoping the scan to UNKNOWN left that
+        # launch with no candidates at all.
+        #
+        # Minus the name this renderer generated: `claude --resume A --name <B>`
+        # is a session NAMED after some other conversation, which the display
+        # name puts in the argv while the command provably resumes A. The name
+        # is ours, so excluding it needs no driver-CLI knowledge — and without
+        # the exclusion an ordinary resume was refused because somebody else was
+        # on the conversation this session is merely named after.
+        #
+        # The known bound: an id that is not UUID-shaped is invisible to the
+        # scan, so a `resume_argv` of `["codex", "resume", "project-chat"]`
+        # names a conversation nothing here can see. Finding which positional of
+        # a driver's own CLI is a session selector needs the per-driver option
+        # knowledge the `-c` task carries; `resume_vouched` already stops such a
+        # driver promising anything.
+        named = tuple(
+            sorted(
+                conversation_ids_in(driver.get("launch_argv"))
+                - {destination, str(record.get("name") or "")}
+            )
+        )
+        return LaunchTarget(
+            kind, driver_id, destination, carried, tuple(argv), named
+        )
 
     @staticmethod
     def _selects_for_itself(argv: Any) -> bool:
@@ -2634,30 +2755,37 @@ class Frame:
         # joining a background session another session is on is the same
         # collision as resuming it.
         target = self.select_launch(record) if target is None else target
-        reference, driver_id = target.collides_with(), target.driver_id
-        if not reference or not driver_id:
+        driver_id = target.driver_id
+        if not driver_id:
             return
-        owner = self.store.find_conversation_owner(
-            driver_id=driver_id,
-            reference=reference,
-            exclude_session_id=record.get("id"),
-        )
-        if owner is None:
-            return
-        # Refuses rather than silently dropping the reference. Dropping would
-        # start a fresh chat under a name the user recognizes, which is the
-        # failure they would NOT look for; a refusal that names the other
-        # session is the one they can act on. `ConversationGuard` has already
-        # had its chance to move this launch somewhere legitimate, and reaching
-        # here means it could not.
-        raise HeldConversationError(
-            f"Conversation {reference[:8]} belongs to "
-            f"{owner.get('name') or owner.get('id')}; not starting a second agent "
-            "on it. Give this session another conversation with "
-            f"`hive-ide attach-conversation --session-id={record['id']} "
-            "--reference=<id>`, or start a fresh one by clearing this session's "
-            "stored conversation."
-        )
+        # Every conversation the command names, not only the one it promises:
+        # the owner of a second id in an uninterpretable command is as much a
+        # collision as the owner of the first, and asking about one of the two
+        # let an ordinary open start a second driver on the other. In the order
+        # `collides_with` gives, so the primary is what a refusal names when
+        # both are owned.
+        for reference in target.collides_with():
+            owner = self.store.find_conversation_owner(
+                driver_id=driver_id,
+                reference=reference,
+                exclude_session_id=record.get("id"),
+            )
+            if owner is None:
+                continue
+            # Refuses rather than silently dropping the reference. Dropping would
+            # start a fresh chat under a name the user recognizes, which is the
+            # failure they would NOT look for; a refusal that names the other
+            # session is the one they can act on. `ConversationGuard` has already
+            # had its chance to move this launch somewhere legitimate, and reaching
+            # here means it could not.
+            raise HeldConversationError(
+                f"Conversation {reference[:8]} belongs to "
+                f"{owner.get('name') or owner.get('id')}; not starting a second agent "
+                "on it. Give this session another conversation with "
+                f"`hive-ide attach-conversation --session-id={record['id']} "
+                "--reference=<id>`, or start a fresh one by clearing this session's "
+                "stored conversation."
+            )
 
     def refuse_held_conversation(
         self,
@@ -2708,39 +2836,49 @@ class Frame:
         # makes a session unopenable, and repair and `verify` still report the
         # holder.
         target = self.select_launch(record, rows=rows) if target is None else target
-        reference = target.collides_with()
-        if not reference:
-            return
+        references = target.collides_with()
+        if not references:
+            return      # before tmux and before `ps`: nothing to ask about
         agent_pane = (self.role_panes(record["id"]) or {}).get("agent")
         exclude = self.pane_pid(agent_pane) if agent_pane else None
         if agent_pane and exclude is None:
             return      # cannot establish ownership; do not refuse on a guess
+        # One snapshot and one pane exclusion for every candidate: two reads of
+        # the process table can disagree about the same instant, and the second
+        # would cost a `ps` per conversation the command names.
         rows = ConversationHolders.snapshot() if rows is None else rows
-        held = ConversationHolders.holders(reference, exclude_tree=exclude, rows=rows)
-        # A background session is attachable, so it is not a conflict. The exemption
-        # covers the host AND its children, because the host's child is usually the
-        # real driver and carries no marker of its own. Only holders that would
-        # genuinely collide with a fresh driver can refuse a launch.
-        if target.kind == LAUNCH_ATTACH:
-            # Exempt only for a launch that is actually attaching. The exemption
-            # exists because an attach JOINS that host deliberately — but a
-            # queued `--resume` released after a host appeared is the collision
-            # this guard is for, and exempting it there let a second driver
-            # start on a live conversation.
-            backgrounded = ConversationHolders.background_tree(reference, rows=rows)
-            held = [h for h in held if h["pid"] not in backgrounded]
-        if not held:
-            return
-        who = ", ".join(
-            f"pid {h['pid']}" + (" (orphaned)" if h["orphaned"] else "") for h in held
-        )
-        raise HeldConversationError(
-            f"Conversation {reference[:8]} is already held by {who}; not starting a "
-            "second agent on it. A second driver on one conversation leaves the pane "
-            "permanently blank. Stop that process, or give this session another "
-            "conversation with `hive-ide attach-conversation --session-id="
-            f"{record['id']} --reference=<id>`."
-        )
+        for reference in references:
+            held = ConversationHolders.holders(
+                reference, exclude_tree=exclude, rows=rows
+            )
+            # A background session is attachable, so it is not a conflict. The
+            # exemption covers the host AND its children, because the host's child
+            # is usually the real driver and carries no marker of its own. Only
+            # holders that would genuinely collide with a fresh driver can refuse a
+            # launch.
+            if target.kind == LAUNCH_ATTACH:
+                # Exempt only for a launch that is actually attaching. The exemption
+                # exists because an attach JOINS that host deliberately — but a
+                # queued `--resume` released after a host appeared is the collision
+                # this guard is for, and exempting it there let a second driver
+                # start on a live conversation. An attach has ONE destination and
+                # names nothing else (`named` is set only for an unestablished
+                # one), so this exempts a host for the conversation being joined
+                # and never for a second id beside it.
+                backgrounded = ConversationHolders.background_tree(reference, rows=rows)
+                held = [h for h in held if h["pid"] not in backgrounded]
+            if not held:
+                continue
+            who = ", ".join(
+                f"pid {h['pid']}" + (" (orphaned)" if h["orphaned"] else "") for h in held
+            )
+            raise HeldConversationError(
+                f"Conversation {reference[:8]} is already held by {who}; not starting a "
+                "second agent on it. A second driver on one conversation leaves the pane "
+                "permanently blank. Stop that process, or give this session another "
+                "conversation with `hive-ide attach-conversation --session-id="
+                f"{record['id']} --reference=<id>`."
+            )
 
     def pane_pid(self, pane_id: str) -> int | None:
         """The pane's root process, or None when tmux will not say."""
@@ -2783,9 +2921,27 @@ class Frame:
         )
         if result.returncode != 0:
             raise HiveIdeError(result.stderr.strip() or "Could not reopen the agent pane.")
-        if selected.carries_a_prompt():
+        self._forget_launch_looks()
+        if (
+            selected.carries_a_prompt()
+            and self._delivered_inputs(record)
+            and self._launch_failure(pane_id) is None
+        ):
             # What the launched command carried is spent; an attach carried
             # nothing, and its prompt stays pending for the next real launch.
+            #
+            # Spent only once the launch is not refuted. tmux accepting the
+            # respawn confirms the SHELL started, so a missing driver executable
+            # printed exit 127 while this cleared the one instruction the launch
+            # was for — and repair comes through here for an exited driver pane,
+            # so fixing the executable and retrying had nothing left to deliver.
+            # The observation costs a settle wait, which is why it is asked
+            # only when the RECORD has an undelivered input. `carries_a_prompt`
+            # is a property of the command — true for every ordinary resume —
+            # so asking on that alone made every respawn and every immediate
+            # build wait two seconds for nothing. Not a refusal —
+            # the pane was respawned either way, and the caller that needs the
+            # failure raised still calls `_confirm_agent_launch`.
             self._clear_consumed_handoff(record)
         # The driver this session could not start is now running, so the recorded
         # open error is spent. `hive-ide chat` is what the held-conversation refusal
@@ -2822,7 +2978,10 @@ class Frame:
                 "The agent pane may be the pane this command runs in; run wake "
                 "from another pane or a plain terminal."
             )
-        self._clear_consumed_handoff(record)
+        # No second clear here. `respawn_agent` knows what the command it
+        # launched carried and whether the launch was refuted; repeating the
+        # clear from outside spent an input the launch had deliberately kept —
+        # the same mistake `chat` made for an attach.
         self._confirm_agent_launch(pane_id)
         return "respawned"
 
@@ -2840,36 +2999,81 @@ class Frame:
     LAUNCH_POLL_SECONDS = 0.2
     LAUNCH_FAILED_MARKER = "hive-ide: driver command failed with exit"
 
-    def _confirm_agent_launch(self, pane_id: str | None) -> None:
-        """Raise when the driver just launched in `pane_id` exits at once.
+    #: What this frame's last look at a just-launched pane found, as
+    #: (pane, failure). Dropped by `_forget_launch_looks` the moment this frame
+    #: launches anything again, so it can only ever answer for the launch it was
+    #: made about. One launch is observed ONCE — see `_launch_failure`.
+    _launch_looked_at: tuple[str, str | None] | None = None
 
-        `respawn-pane` succeeds as soon as tmux starts `sh`, so a driver that is
-        not on PATH (exit 127) still looked like a wake. The agent command prints
-        `LAUNCH_FAILED_MARKER` and execs a shell on a non-zero exit, so the pane
-        stays alive: the marker is the evidence, with `pane_dead` for a pane whose
-        shell itself died. Bounded by `LAUNCH_SETTLE_SECONDS`; a pane tmux will not
-        describe is not evidence of failure, so it never raises on a guess.
+    def _forget_launch_looks(self) -> None:
+        """Called by every launch site right after tmux has started something:
+        what was known about that pane was about the PREVIOUS launch."""
+        self._launch_looked_at = None
+
+    def _launch_failure(self, pane_id: str | None) -> str | None:
+        """What `pane_id` says about the driver just launched there, or None.
+
+        `respawn-pane` and `split-window` succeed as soon as tmux starts `sh`, so
+        a driver that is not on PATH (exit 127) still looked like a launch. The
+        agent command prints `LAUNCH_FAILED_MARKER` and execs a shell on a
+        non-zero exit, so the pane stays alive: the marker is the evidence, with
+        `pane_dead` for a pane whose shell itself died. Bounded by
+        `LAUNCH_SETTLE_SECONDS`, and a pane tmux will not describe is not
+        evidence of failure, so it never reports one on a guess — which makes
+        None "nothing refutes this launch", not "the driver is up".
+
+        The marker must OPEN its line: the launcher prints it with `printf` on a
+        line of its own, while a handoff banner prints the session's active task
+        into the same pane — so matching it anywhere in a line let an
+        instruction that quotes the diagnostic read as the diagnostic, and a
+        launch that had in fact delivered it kept it for a second delivery.
+
+        Observed once per launch: the verdict is remembered for the pane and
+        thrown away by `_forget_launch_looks` as soon as this frame launches
+        anything again, so a later launch in the same pane is a new question.
+        Two looks at one launch can honestly disagree — the failed driver execs
+        a shell, and a pane cleared or scrolled in between reads as healthy —
+        and then the caller that spends the one-shot input and the caller that
+        reports the launch answer differently about the same launch. The first
+        look decides for both.
         """
         if not pane_id:
-            return
+            return None
+        if self._launch_looked_at is not None:
+            looked_at, remembered = self._launch_looked_at
+            if looked_at == pane_id:
+                return remembered
+        failure: str | None = None
         deadline = time.monotonic() + self.LAUNCH_SETTLE_SECONDS
-        while True:
+        while failure is None:
             state = self.tmux(
                 ["display-message", "-p", "-t", pane_id, "#{pane_dead}\t#{pane_dead_status}"],
                 timeout=1,
             )
             dead, _, status = state.stdout.strip().partition("\t")
             if state.returncode == 0 and dead.strip() == "1":
-                raise HiveIdeError(f"The agent exited at launch (status {status.strip() or '?'}).")
+                failure = f"The agent exited at launch (status {status.strip() or '?'})."
+                break
             shown = self.tmux(["capture-pane", "-p", "-J", "-t", pane_id], timeout=1)
             if shown.returncode == 0:
                 for line in shown.stdout.splitlines():
-                    if self.LAUNCH_FAILED_MARKER in line:
+                    if line.strip().startswith(self.LAUNCH_FAILED_MARKER):
                         hint = " (127: the driver was not found on the launch PATH)" if line.strip().endswith(" 127") else ""
-                        raise HiveIdeError(f"The agent exited at launch: {line.strip()}{hint}.")
+                        failure = f"The agent exited at launch: {line.strip()}{hint}."
+                        break
+            if failure is not None:
+                break
             if time.monotonic() >= deadline:
-                return
+                break
             time.sleep(self.LAUNCH_POLL_SECONDS)
+        self._launch_looked_at = (pane_id, failure)
+        return failure
+
+    def _confirm_agent_launch(self, pane_id: str | None) -> None:
+        """Raise when the driver just launched in `pane_id` exits at once."""
+        failure = self._launch_failure(pane_id)
+        if failure:
+            raise HiveIdeError(failure)
 
     def sleep_agent(self, record: dict[str, Any]) -> dict[str, Any]:
         driver = record.get("driver") or {}
@@ -3452,18 +3656,12 @@ class Frame:
             agent_command = self._sleeping_agent_command()
         else:
             agent_command = self._agent_command(record, selected)
-        # What the launch gate will be asked, when there IS a gate. An EMPTY
-        # value is not the same as none at all: a frame that speaks this protocol
-        # always sets the variable, so a newer gate can tell "this frame
-        # considered the question and there is none" from "an older frame said
-        # nothing", where it must fall back to the record as that frame's own
-        # gate did. An attach is asked nothing — it joins its host on purpose.
-        if selected is None or launch_delay <= 0:
-            gate_reference = None
-        elif selected.kind == LAUNCH_ATTACH:
-            gate_reference = ""
-        else:
-            gate_reference = selected.collides_with() or ""
+        # The frozen launch, for the gate's re-check at the end of its wait —
+        # only when there IS a gate, and only on the pane that will become the
+        # driver. Saying nothing at all is what an older frame does, and the
+        # gate falls back to the record there; `_gate_environment` holds the
+        # protocol and the reasoning for both variables it sets.
+        gate = selected if selected is not None and launch_delay > 0 else None
         for role, command in (
             ("agent", agent_command),
             ("plan", self._plan_command(record)),
@@ -3479,7 +3677,7 @@ class Frame:
                     *self._environment(
                         record,
                         role=role,
-                        gate_reference=gate_reference if role == "agent" else None,
+                        gate=gate if role == "agent" else None,
                     ),
                     *(
                         self._driver_argv(
@@ -3499,6 +3697,8 @@ class Frame:
                 raise HiveIdeError(
                     result.stderr.strip() or f"Could not split window {record['name']}."
                 )
+            if role == "agent":
+                self._forget_launch_looks()
         self._tag(target, record)
         self._apply_columns(target)
         self.tmux(["select-pane", "-t", f"{target}.0"])
@@ -3511,7 +3711,24 @@ class Frame:
             # — no driver, and a sleeping window — where clearing the record
             # would drop a prompt that was never delivered at all. Left pending,
             # it reaches the next real launch instead.
-            self._clear_consumed_handoff(record)
+            #
+            # And only once the launch is not refuted, as in `respawn_agent`:
+            # this is the FIRST launch of a session created with `--prompt`, so
+            # an unstartable driver ate the instruction before the session had
+            # ever run. STATED LIMIT: a staggered launch has not exec'd the
+            # driver yet when this runs — there is nothing to observe, and
+            # waiting out the stagger here would serialize the frame it exists
+            # to keep responsive — so a delayed launch spends its input on
+            # tmux's acceptance exactly as before.
+            refuted = (
+                launch_delay <= 0
+                and self._delivered_inputs(record)
+                and self._launch_failure(
+                    (self._role_panes_in_window(target) or {}).get("agent")
+                )
+            )
+            if not refuted:
+                self._clear_consumed_handoff(record)
         return target
 
     def ensure(

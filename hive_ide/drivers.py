@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import fnmatch
 import os
 import re
 import shutil
@@ -318,6 +319,61 @@ class ConversationProbe:
 
     UUID_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
+    #: What a probe says when it could not see the whole store. GONE is the one
+    #: answer that authorizes FORGETTING a session's conversation, so it has to
+    #: mean "I looked everywhere and it is not there".
+    BLIND = "part of the transcript store could not be read"
+
+    @staticmethod
+    def _listing(path: Path) -> list[os.DirEntry[str]] | None:
+        """One directory's entries, or None when it could not be read.
+
+        `Path.glob` reports an unreadable directory as an EMPTY one: it yields
+        nothing and raises nothing, and `Path.exists()` on a file inside one
+        answers False. So a transcript in a project directory this user cannot
+        open read as confirmed-gone, and the reference was deleted — the exact
+        shape `unknown-is-not-a-verdict` warns about, on the one probe whose
+        negative answer is destructive.
+        """
+        try:
+            with os.scandir(path) as entries:
+                return list(entries)
+        except (FileNotFoundError, NotADirectoryError):
+            # Absent is not unreadable: a store with no archive directory, or a
+            # file where a directory would be, is empty — and reporting THAT as
+            # a blind spot would turn every ordinary miss into UNKNOWN and leave
+            # a deleted conversation's reference in place for ever.
+            return []
+        except OSError:
+            return None
+
+    @staticmethod
+    def _subdirectories(root: Path) -> tuple[list[Path], bool]:
+        """`root`'s subdirectories, and whether anything in it could not be seen.
+
+        Replaces a `*/…` glob's first steps with the same walk made honest: the
+        level is listed explicitly, so a directory that cannot be read is a
+        reported blind spot rather than an absence. A stray file where a project
+        directory would be is neither.
+        """
+        entries = ConversationProbe._listing(root)
+        if entries is None:
+            return [], True
+        found: list[Path] = []
+        blind = False
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    found.append(Path(entry.path))
+            except OSError:
+                # `is_dir()` follows symlinks, and stat'ing one whose target
+                # sits behind an unreadable parent raises. That link MIGHT be
+                # the directory holding the transcript, so it is a blind spot —
+                # never an exception thrown out of a read-only probe, and never
+                # a reason to stop looking at its readable siblings.
+                blind = True
+        return found, blind
+
     @staticmethod
     def claude_root() -> Path:
         configured = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -335,8 +391,23 @@ class ConversationProbe:
         root = ConversationProbe.claude_root()
         if not root.is_dir():
             return unknown
-        if any(root.glob(f"*/{reference}.jsonl")):
-            return ConversationStatus(ConversationState.EXISTS)
+        projects, blind = ConversationProbe._subdirectories(root)
+        for project in projects:
+            # The exact filename, stat'ed — not compared against a listing.
+            # `claude` opens this path itself, so a case-insensitive volume
+            # resolves an uppercase id to its lowercase transcript, and a
+            # project directory that allows access by name while denying a
+            # listing still answers. Matching names made both read as GONE.
+            try:
+                (project / f"{reference}.jsonl").stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                blind = True
+            else:
+                return ConversationStatus(ConversationState.EXISTS)
+        if blind:
+            return ConversationStatus(ConversationState.UNKNOWN, detail=ConversationProbe.BLIND)
         return ConversationStatus(ConversationState.GONE)
 
     @staticmethod
@@ -449,16 +520,49 @@ class ConversationProbe:
         sessions = root / "sessions"
         if not sessions.is_dir():
             return unknown
+        # The pattern `codex_origin` globs for, so the two lookups cannot
+        # disagree: `rollout-<id>.jsonl` has one hyphen doing both jobs, and a
+        # startswith/endswith pair accepted it while the glob never would.
         pattern = f"rollout-*-{reference}.jsonl"
-        if any(sessions.glob(f"*/*/*/{pattern}")):
+        blind = False
+
+        def holds_it(directory: Path, depth: int) -> bool:
+            """A rollout for this reference at `depth` directories below here.
+
+            Depth-first and short-circuiting, so a hit in the first day dir
+            stops the walk: the store holds one directory per day for as long as
+            codex has been installed, and the answer is the same after the first
+            match.
+            """
+            nonlocal blind
+            if depth == 0:
+                entries = ConversationProbe._listing(directory)
+                if entries is None:
+                    blind = True
+                    return False
+                return any(fnmatch.fnmatch(entry.name, pattern) for entry in entries)
+            below, hidden = ConversationProbe._subdirectories(directory)
+            blind = blind or hidden
+            return any(holds_it(child, depth - 1) for child in below)
+
+        # sessions/<year>/<month>/<day>/rollout-…-<id>.jsonl
+        if holds_it(sessions, 3):
             return ConversationStatus(ConversationState.EXISTS)
-        if any((root / "archived_sessions").glob(pattern)):
+        archived = ConversationProbe._listing(root / "archived_sessions")
+        if archived is None:
+            blind = True
+        elif any(fnmatch.fnmatch(entry.name, pattern) for entry in archived):
             # Verified against codex-cli 0.157: resume refuses an archived
             # session until `codex unarchive <id>` restores it.
             return ConversationStatus(
                 ConversationState.ARCHIVED,
                 detail=f"run `codex unarchive {reference}` to resume it",
             )
+        if blind:
+            # The archive is what separates ARCHIVED-with-a-remedy from GONE, so
+            # not being able to read it is the same blindness as not being able
+            # to read the live tree.
+            return ConversationStatus(ConversationState.UNKNOWN, detail=ConversationProbe.BLIND)
         return ConversationStatus(ConversationState.GONE)
 
 
