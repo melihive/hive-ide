@@ -35,8 +35,8 @@
     {
       "name": "the rendered argv no longer corroborates the strategy",
       "file": "hive_ide/drivers.py",
-      "old": "        return (LAUNCH_RESUME, reference) if carries else (LAUNCH_UNKNOWN, None)",
-      "new": "        return (LAUNCH_RESUME, reference)"
+      "old": "        if not carries:\n            return (LAUNCH_UNKNOWN, None)",
+      "new": "        if False:\n            return (LAUNCH_UNKNOWN, None)"
     },
     {
       "name": "a command with nothing to resume is read as unknowable",
@@ -107,8 +107,8 @@
     {
       "name": "the older frame's gate labels its command a resume",
       "file": "hive_ide/launch_gate.py",
-      "old": "            try:\n                frame.refuse_held_conversation(record)\n            except HeldConversationError as exc:",
-      "new": "            try:\n                frame.refuse_held_conversation(\n                    record,\n                    LaunchTarget(\n                        LAUNCH_RESUME,\n                        (record.get('driver') or {}).get('id'),\n                        (record.get('driver') or {}).get('resume', {}).get('reference'),\n                        None,\n                        (),\n                    ),\n                )\n            except HeldConversationError as exc:"
+      "old": "            return _release_refusal(frame, record, None, owned=False)",
+      "new": "            return _release_refusal(\n                frame,\n                record,\n                LaunchTarget(\n                    LAUNCH_RESUME,\n                    (record.get('driver') or {}).get('id'),\n                    (record.get('driver') or {}).get('resume', {}).get('reference'),\n                    None,\n                    (),\n                ),\n                owned=False,\n            )"
     },
     {
       "name": "a destination that is not an established resume carries nothing",
@@ -173,20 +173,20 @@
     {
       "name": "the owner guard reads the record's metadata again",
       "file": "hive_ide/frame.py",
-      "old": "        reference, driver_id = target.collides_with(), target.driver_id",
-      "new": "        reference, driver_id = (\n            AgentResumeState.reference_from_driver(record.get('driver') or {}),\n            target.driver_id,\n        )"
+      "old": "        for reference in target.collides_with():",
+      "new": "        for reference in tuple(filter(None, (\n            AgentResumeState.reference_from_driver(record.get('driver') or {}),\n        ))):"
     },
     {
       "name": "the holder guard reads the record's metadata again",
       "file": "hive_ide/frame.py",
-      "old": "        reference = target.collides_with()",
-      "new": "        reference = AgentResumeState.reference_from_driver(record.get('driver') or {})"
+      "old": "        references = target.collides_with()",
+      "new": "        references = tuple(filter(None, (\n            AgentResumeState.reference_from_driver(record.get('driver') or {}),\n        )))"
     },
     {
       "name": "a background host exempts every launch again",
       "file": "hive_ide/frame.py",
-      "old": "        if target.kind == LAUNCH_ATTACH:\n            # Exempt only for a launch that is actually attaching.",
-      "new": "        if True:\n            # Exempt only for a launch that is actually attaching."
+      "old": "            if target.kind == LAUNCH_ATTACH:\n                # Exempt only for a launch that is actually attaching.",
+      "new": "            if True:\n                # Exempt only for a launch that is actually attaching."
     },
     {
       "name": "cleanup probes the host again after the panes are built",
@@ -203,14 +203,14 @@
     {
       "name": "the respawn consumes whatever the record held",
       "file": "hive_ide/frame.py",
-      "old": "        if selected.carries_a_prompt():\n            # What the launched command carried is spent",
-      "new": "        if True:\n            # What the launched command carried is spent"
+      "old": "        if (\n            selected.carries_a_prompt()\n            and self._delivered_inputs(record)\n            and self._launch_failure(pane_id) is None\n        ):",
+      "new": "        if True:"
     },
     {
       "name": "the respawn consumes nothing at all",
       "file": "hive_ide/frame.py",
-      "old": "        if selected.carries_a_prompt():\n            # What the launched command carried is spent",
-      "new": "        if False:\n            # What the launched command carried is spent"
+      "old": "            selected.carries_a_prompt()\n            and self._delivered_inputs(record)\n            and self._launch_failure(pane_id) is None",
+      "new": "            False"
     },
     {
       "name": "the cleanup writes back the record it was handed",
@@ -239,14 +239,14 @@
     {
       "name": "the queued pane is not told its destination",
       "file": "hive_ide/frame.py",
-      "old": "                        gate_reference=gate_reference if role == \"agent\" else None,",
-      "new": "                        gate_reference=None,"
+      "old": "                        gate=gate if role == \"agent\" else None,",
+      "new": "                        gate=None,"
     },
     {
       "name": "an attach is asked the gate's question too",
       "file": "hive_ide/frame.py",
-      "old": "        elif selected.kind == LAUNCH_ATTACH:\n            gate_reference = \"\"",
-      "new": "        elif selected.kind == LAUNCH_ATTACH:\n            gate_reference = selected.collides_with() or \"\""
+      "old": "        primary = (\n            \"\"\n            if target.kind == LAUNCH_ATTACH\n            else (target.reference or target.carried or \"\")\n        )",
+      "new": "        primary = target.reference or target.carried or \"\""
     },
     {
       "name": "the gate stops reading its destination from the environment",
@@ -265,6 +265,84 @@
       "file": "hive_ide/conversation.py",
       "old": "        kind, destination = rendered_destination(ours)\n        return kind == LAUNCH_RESUME and destination == reference",
       "new": "        return any(\n            reference in str(part) for part in ours.get('launch_argv') or []\n        )"
+    },
+    {
+      "name": "the guards are told only about the destination again",
+      "file": "hive_ide/frame.py",
+      "old": "        named = (\n            tuple(sorted(conversation_ids_in(driver.get(\"launch_argv\"))))\n            if kind == LAUNCH_UNKNOWN\n            else ()\n        )",
+      "new": "        named = ()"
+    },
+    {
+      "name": "the id scan reads the command the prompt rode on",
+      "file": "hive_ide/frame.py",
+      "old": "            tuple(sorted(conversation_ids_in(driver.get(\"launch_argv\"))))",
+      "new": "            tuple(sorted(conversation_ids_in(argv)))"
+    },
+    {
+      "name": "an established destination contributes its argv's ids too",
+      "file": "hive_ide/frame.py",
+      "old": "            if kind == LAUNCH_UNKNOWN\n            else ()",
+      "new": "            if True\n            else ()"
+    },
+    {
+      "name": "the owner guard stops at the conversation it is about",
+      "file": "hive_ide/frame.py",
+      "old": "        for reference in target.collides_with():",
+      "new": "        for reference in target.collides_with()[:1]:"
+    },
+    {
+      "name": "the holder guard stops at the conversation it is about",
+      "file": "hive_ide/frame.py",
+      "old": "        for reference in references:",
+      "new": "        for reference in references[:1]:"
+    },
+    {
+      "name": "the queued launch tells the gate nothing a new gate could use",
+      "file": "hive_ide/frame.py",
+      "old": "            \"HIVE_IDE_LAUNCH_JSON=\"\n            + json.dumps(payload, separators=(\",\", \":\"), sort_keys=True),",
+      "new": "            \"HIVE_IDE_LAUNCH_JSON=\","
+    },
+    {
+      "name": "the frozen launch leaves out the driver it is keyed on",
+      "file": "hive_ide/frame.py",
+      "old": "            \"driver\": target.driver_id or \"\",",
+      "new": "            \"driver\": \"\","
+    },
+    {
+      "name": "the frozen launch leaves out its kind",
+      "file": "hive_ide/frame.py",
+      "old": "            \"kind\": target.kind,",
+      "new": "            \"kind\": LAUNCH_RESUME,"
+    },
+    {
+      "name": "the frozen launch carries only the conversation it is about",
+      "file": "hive_ide/frame.py",
+      "old": "            \"names\": list(target.collides_with()),",
+      "new": "            \"names\": [target.reference or target.carried or \"\"],"
+    },
+    {
+      "name": "the gate asks the process table and nothing else again",
+      "file": "hive_ide/launch_gate.py",
+      "old": "                owned=True,",
+      "new": "                owned=False,"
+    },
+    {
+      "name": "one handler covers both of the gate's guards",
+      "file": "hive_ide/launch_gate.py",
+      "old": "            return str(exc) or \"its conversation belongs to another session\"\n        except Exception:\n            pass",
+      "new": "            return str(exc) or \"its conversation belongs to another session\""
+    },
+    {
+      "name": "a payload from another version is read anyway",
+      "file": "hive_ide/launch_gate.py",
+      "old": "    if not isinstance(payload, dict) or payload.get(\"v\") != 1:",
+      "new": "    if False:"
+    },
+    {
+      "name": "an empty frozen launch is a question rather than an answer",
+      "file": "hive_ide/launch_gate.py",
+      "old": "    if not isinstance(names, list) or not names:",
+      "new": "    if not isinstance(names, list):"
     }
   ]
 }

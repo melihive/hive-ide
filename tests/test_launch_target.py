@@ -335,7 +335,7 @@ def test_a_command_this_installation_did_not_generate_has_no_known_destination(
     record["driver"]["launch_argv"] = ["/opt/custom/claude", "--profile", "work"]
     quiet = frame.select_launch(record)
     assert (quiet.kind, quiet.reference) == (LAUNCH_UNKNOWN, None)
-    assert quiet.carried == REF and quiet.collides_with() == REF
+    assert quiet.carried == REF and quiet.collides_with() == (REF,)
     with pytest.raises(HeldConversationError):
         frame.refuse_owned_conversation(record)
 
@@ -736,7 +736,13 @@ def test_a_malformed_resume_block_does_not_escape_the_launch(store, monkeypatch)
     monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
 
     target = frame.select_launch(record)          # must not raise
-    assert target.reference is None and target.collides_with() is None
+    assert target.reference is None               # nothing readable promises one
+    # The command still NAMES a conversation, and an unreadable `resume` block is
+    # no reason not to ask who is on it: the stored `claude --resume <REF>` will
+    # resume REF whatever this package can read about it. Before the guards were
+    # told about every id a command names, a malformed block made both of them
+    # return early and the launch went ahead against an owned conversation.
+    assert target.collides_with() == (REF,)
     frame.prepare_agent_launch(record)            # nor here
 
 
@@ -754,9 +760,7 @@ def test_a_queued_launch_carries_its_own_destination_to_the_gate(store, monkeypa
     frame = _frame(store, monkeypatch)
     selected = frame.select_launch(record)
 
-    env = " ".join(
-        frame._environment(record, role="agent", gate_reference=selected.collides_with())
-    )
+    env = " ".join(frame._environment(record, role="agent", gate=selected))
     assert f"HIVE_IDE_LAUNCH_REFERENCE={REF}" in env
     monkeypatch.setattr(Frame, "_launch_path", lambda self: "/usr/bin")
     gated = " ".join(frame._driver_argv("claude --resume " + REF, delay=4.0))
@@ -764,9 +768,9 @@ def test_a_queued_launch_carries_its_own_destination_to_the_gate(store, monkeypa
 
     # A launch that joins no conversation carries no question to the gate.
     fresh = _session(store, "B", bundled_drivers()["claude"], None)
-    assert frame.select_launch(fresh).collides_with() is None
+    assert frame.select_launch(fresh).collides_with() == ()
     assert "HIVE_IDE_LAUNCH_REFERENCE" not in " ".join(
-        frame._environment(fresh, role="agent", gate_reference=None)
+        frame._environment(fresh, role="agent", gate=None)
     )
 
 
@@ -1280,7 +1284,7 @@ def test_a_plugin_declares_its_strategy_in_what_it_renders(store, monkeypatch):
     assert (target.kind, target.reference, target.carried) == (
         LAUNCH_UNKNOWN, None, REF,
     )
-    assert target.collides_with() == REF
+    assert target.collides_with() == (REF,)
 
     monkeypatch.setattr(
         ConversationHolders, "holders",
@@ -1333,12 +1337,10 @@ def test_a_resume_command_with_a_second_id_baked_in_promises_nothing(
     assert target.carried == REF, (
         "a collision guard is still told which conversation the command may land on"
     )
-    # NOT asserted as correct: the guards are told about A and never about the
-    # BAKED id, which is where this command actually lands. An ordinary open can
-    # therefore still start a second driver on it. Closing that means carrying
-    # more than one reference to the gate, which is the frame/gate protocol - the
-    # surface that has already produced two mixed-version defects - so it is a
-    # task of its own rather than a rider on this one.
+    # The guards are told about the BAKED id too, which is where this command
+    # actually lands — see `test_the_guard_asks_who_is_on_the_id_a_command_bakes_in`.
+    # This test is about the DESTINATION: a command that names two conversations
+    # promises neither, so nothing may be claimed or adopted through it.
     guard = ConversationGuard(store, registry=registry)
     assert guard.launch_would_resume(record, "claude", REF) is False, (
         "and it may not be adopted or claimed through either"
@@ -1466,3 +1468,453 @@ def test_a_working_directory_ending_in_an_id_is_not_a_second_conversation(
     target = _frame(moved, monkeypatch).select_launch(record)
 
     assert (target.kind, target.reference) == (LAUNCH_RESUME, REF)
+
+
+# --- every conversation a command NAMES, and the protocol that carries them ---
+
+#: A third conversation, for the controls: an id that appears in a PROMPT or a
+#: session name is not a conversation this launch can reach.
+PROMPTED = "cccccccc-3333-4333-8333-cccccccccccc"
+
+
+def _queued_pane_env(frame, record, store, monkeypatch, *, delay: float = 4.0) -> dict:
+    """The environment tmux is really given for a pane queued behind the gate.
+
+    Captured from the build rather than composed by the test: the writer and the
+    reader agreeing is the thing under test, and a test that writes the variables
+    itself cannot observe a disagreement.
+    """
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        Frame,
+        "tmux",
+        lambda self, argv, **kw: (
+            calls.append(list(argv)),
+            subprocess.CompletedProcess(argv, 0, "", ""),
+        )[1],
+    )
+    monkeypatch.setattr(Frame, "_plan_command", lambda self, rec: "true")
+    monkeypatch.setattr(Frame, "_tag", lambda self, t, rec: None)
+    monkeypatch.setattr(Frame, "_apply_columns", lambda self, t: None)
+    monkeypatch.setattr(Frame, "_is_sleeping", lambda self, rec: False)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(Frame, "_launch_path", lambda self: "/usr/bin")
+    frame._finish_build(record, "@7", str(store.workspace_key), launch_delay=delay)
+    agent = [c for c in calls if any("launch_gate" in str(part) for part in c)]
+    assert agent, "the agent pane was not queued behind the gate"
+    env: dict = {}
+    for flag, value in zip(agent[0], agent[0][1:]):
+        if flag == "-e" and "=" in str(value):
+            key, _, val = str(value).partition("=")
+            env[key] = val
+    return env
+
+
+def _holding(pid: int, reference: str, **extra) -> dict:
+    row = {
+        "pid": pid,
+        "ppid": 1,
+        "command": f"claude --resume {reference}",
+        "orphaned": False,
+        "background": False,
+    }
+    row.update(extra)
+    return row
+
+
+def test_the_guard_asks_who_is_on_the_id_a_command_bakes_in(
+    store, monkeypatch, claude_store
+):
+    """`claude --resume B <A>` resumes B. Both guards only ever asked about A.
+
+    So the one conversation this command really lands on was the one nobody
+    checked, and an ordinary open put a second driver on it — the blank pane the
+    guards exist to prevent, reached through the guards themselves.
+    """
+    _transcript(claude_store, REF)
+    registry = _baked_in_registry(OTHER)
+    record = _session(store, "A", registry.get("claude"), REF)
+    frame = _frame(store, monkeypatch, registry)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+
+    target = frame.select_launch(record)
+    assert target.collides_with() == (REF, OTHER), (
+        "what the command carries first, then every other id it names"
+    )
+
+    _session(store, "B", bundled_drivers()["claude"], OTHER)   # only B is owned
+    with pytest.raises(HeldConversationError) as refused:
+        frame.prepare_agent_launch(record)
+    assert OTHER[:8] in str(refused.value) and "B" in str(refused.value)
+
+
+def test_a_process_on_the_id_a_command_bakes_in_refuses_the_launch(
+    store, monkeypatch, claude_store
+):
+    """The same hole in the other guard: a live driver on B, and nothing asked."""
+    _transcript(claude_store, REF)
+    registry = _baked_in_registry(OTHER)
+    record = _session(store, "A", registry.get("claude"), REF)
+    frame = _frame(store, monkeypatch, registry)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(
+            lambda cls, ref, **kw: [_holding(7272, ref)] if ref == OTHER else []
+        ),
+    )
+
+    with pytest.raises(HeldConversationError) as refused:
+        frame.prepare_agent_launch(record)
+    assert "7272" in str(refused.value) and OTHER[:8] in str(refused.value)
+
+
+def test_an_instruction_that_quotes_a_conversation_id_is_not_a_collision(
+    store, monkeypatch, claude_store
+):
+    """The over-refusal control, and the reason the scan reads the STORED argv.
+
+    A one-shot prompt is appended to the command the frame runs, so a prompt that
+    happens to quote a conversation id — asking an agent about a session someone
+    else is in is an ordinary thing to do — would turn the user's own text into
+    refusal evidence. The command cannot reach a conversation because its prompt
+    mentions one.
+    """
+    _transcript(claude_store, REF)
+    registry = _baked_in_registry(OTHER)
+    record = _session(store, "A", registry.get("claude"), REF)
+    # The id ALONE, as its own token: a prompt is appended as one positional
+    # argument, and `conversation_ids_in` reads a token that IS an id. An id
+    # quoted inside a sentence is not extracted by either the stored-argv scan or
+    # the rendered-argv scan, so a prose prompt cannot tell them apart — and
+    # being handed a conversation id as the whole instruction is the ordinary
+    # case ("look at <id>"), not the exotic one.
+    record["launch_prompt"] = PROMPTED
+    store.write("sessions", record["id"], record)
+    frame = _frame(store, monkeypatch, registry)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    _session(store, "B", bundled_drivers()["claude"], PROMPTED)   # genuinely owned
+
+    target = frame.select_launch(store.read("sessions", record["id"]))
+
+    assert PROMPTED in " ".join(target.argv), "the prompt still rides on the command"
+    assert PROMPTED not in target.collides_with(), "and is not a conversation it joins"
+    frame.prepare_agent_launch(store.read("sessions", record["id"]))   # not refused
+
+
+def test_a_session_whose_name_is_a_conversation_id_still_starts_fresh(
+    store, monkeypatch
+):
+    """The second control: a display NAME is a label, not a destination.
+
+    `claude --name <id>` with nothing to resume provably starts a new
+    conversation, so refusing it because another session is on a conversation
+    with that id would be a guess. The record that HAS a reference beside such a
+    name is the deliberate exception above, and it is still refused.
+    """
+    registry = DriverRegistry({"claude": _NamedFresh()})
+    record = _session(store, OTHER, registry.get("claude"), None)
+    frame = _frame(store, monkeypatch, registry)
+    assert OTHER in " ".join(record["driver"]["launch_argv"]), "the id IS in the argv"
+    _session(store, "B", bundled_drivers()["claude"], OTHER)   # and it is owned
+
+    target = frame.select_launch(record)
+
+    assert (target.kind, target.collides_with()) == (LAUNCH_FRESH, ())
+    frame.refuse_owned_conversation(record, target)      # must not raise
+
+
+def test_the_queued_pane_is_told_the_whole_launch_without_changing_the_old_answer(
+    store, monkeypatch, claude_store
+):
+    """Two variables, because two gates read them.
+
+    An older gate reads `HIVE_IDE_LAUNCH_REFERENCE` and nothing else, so it has
+    to keep meaning exactly what it meant: the conversation the launch is about,
+    empty for an attach. Everything new goes in a payload that gate never looks
+    at — which is what makes the protocol additive rather than a second
+    mixed-version defect.
+    """
+    import json
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    frame = _frame(store, monkeypatch)
+
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    assert env["HIVE_IDE_LAUNCH_REFERENCE"] == REF
+    assert json.loads(env["HIVE_IDE_LAUNCH_JSON"]) == {
+        "v": 1, "kind": LAUNCH_RESUME, "driver": "claude", "names": [REF],
+    }
+
+    # A command that names two: the OLD variable still carries only the one the
+    # old gate would have asked about, and never the newly discovered id.
+    _transcript(claude_store, PROMPTED)
+    registry = _baked_in_registry(OTHER)
+    baked = _session(store, "C", registry.get("claude"), PROMPTED)
+    env = _queued_pane_env(
+        _frame(store, monkeypatch, registry), baked, store, monkeypatch
+    )
+    assert env["HIVE_IDE_LAUNCH_REFERENCE"] == PROMPTED
+    assert json.loads(env["HIVE_IDE_LAUNCH_JSON"])["names"] == [PROMPTED, OTHER]
+
+    # An attach: empty for the old gate, and its FULL reference — which its own
+    # argv abbreviates — for the new one.
+    monkeypatch.setattr(
+        ConversationHolders,
+        "background_hosts",
+        classmethod(lambda cls, ref, **kw: [{"pid": 4242, "background": True}]),
+    )
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    assert env["HIVE_IDE_LAUNCH_REFERENCE"] == ""
+    payload = json.loads(env["HIVE_IDE_LAUNCH_JSON"])
+    assert (payload["kind"], payload["names"]) == (LAUNCH_ATTACH, [REF])
+
+
+def test_a_queued_attach_is_legal_against_its_host_and_refused_by_anything_else(
+    store, monkeypatch, claude_store
+):
+    """The attach the release-time check used to skip entirely.
+
+    An attach was told to ask the gate nothing, because it joins its own
+    background host on purpose and asking would have refused it against that very
+    host. But an independent `claude --resume <id>` appearing during the stagger
+    is the collision this guard is for, and it was released straight past it. The
+    KIND travels with the launch now, so the exemption is applied rather than the
+    whole question dropped.
+    """
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    frame = _frame(store, monkeypatch)
+    monkeypatch.setattr(
+        ConversationHolders,
+        "background_hosts",
+        classmethod(lambda cls, ref, **kw: [{"pid": 4242, "background": True}]),
+    )
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    assert env["HIVE_IDE_LAUNCH_REFERENCE"] == "", "the premise: the old gate asks nothing"
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    rows = [_holding(4242, REF, background=True), _holding(4243, REF)]
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: list(rows) if ref == REF else []),
+    )
+    monkeypatch.setattr(
+        ConversationHolders, "background_tree", classmethod(lambda cls, ref, **kw: {4242, 4243})
+    )
+
+    assert launch_gate.held_conversation_reason() is None, (
+        "the host it is queued to join is not a collision for an attach"
+    )
+
+    rows.append(_holding(9191, REF, orphaned=True))
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "9191" in reason, reason
+    assert "4242" not in reason, "and the exemption still covers the host and its child"
+
+
+def test_the_gate_asks_the_store_about_the_pair_the_launch_froze(
+    store, monkeypatch, claude_store
+):
+    """A sleeping session has no process, so only the STORE can report it.
+
+    The gate asked the process table and nothing else, so a session that claimed
+    the conversation during the wait — with no driver running yet — did not stop
+    the release. Both halves of the ownership key are frozen, because a
+    `switch-driver` during the wait would otherwise have the gate ask about a
+    `(driver, reference)` pair this launch never had.
+    """
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    frame = _frame(store, monkeypatch)
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(ConversationHolders, "holders", classmethod(lambda cls, ref, **kw: []))
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    # The session moved to another driver AND another conversation during the wait.
+    moved = store.read("sessions", record["id"])
+    moved["driver"] = bundled_drivers()["codex"].resolve(
+        name="A", working_dir=str(store.workspace_key), conversation_reference=OTHER
+    )
+    moved["agents"] = {"resume_ids": {"codex": OTHER}}
+    store.write("sessions", record["id"], moved)
+    sleeping = _session(store, "B", bundled_drivers()["claude"], REF)
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "B" in reason and REF[:8] in reason, reason
+
+    # The reciprocal: with only the RELOADED pair owned, the frozen command is
+    # released. Otherwise this passes by refusing whatever it finds.
+    store.delete("sessions", sleeping["id"])
+    _session(store, "C", bundled_drivers()["codex"], OTHER)
+    assert launch_gate.held_conversation_reason() is None
+
+
+def test_an_unreadable_store_does_not_take_the_process_check_with_it(
+    store, monkeypatch, claude_store
+):
+    """Two guards, two failures. The gate fails open — on each check separately.
+
+    Wrapping both in one handler would let an ownership scan that cannot read the
+    state home skip the PROCESS check, which is both the older guard and the
+    evidence more likely to be there.
+    """
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    frame = _frame(store, monkeypatch)
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(ConversationHolders, "holders", classmethod(lambda cls, ref, **kw: []))
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+
+    def unreadable(self, **kwargs):
+        raise OSError("the state home went away")
+
+    monkeypatch.setattr(StateStore, "find_conversation_owner", unreadable)
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: [_holding(5151, ref)] if ref == REF else []),
+    )
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "5151" in reason, reason
+
+
+def test_a_frame_that_speaks_only_the_scalar_protocol_keeps_its_holder_check(
+    store, monkeypatch, claude_store
+):
+    """Old writer, new reader — the pairing a pinned package source produces.
+
+    One reference and no payload: the holder check runs exactly as it always has.
+    Ownership deliberately does NOT, and that is a stated limit rather than an
+    oversight: the owner lookup is keyed on `(driver, reference)` and only the
+    reference is frozen here, so asking would mean taking the driver from a record
+    that may have moved on — the exact staleness this protocol exists to end.
+    """
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(store.home))
+    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", str(store.workspace_key))
+    monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_REFERENCE", REF)
+    monkeypatch.delenv("HIVE_IDE_LAUNCH_JSON", raising=False)
+    holding = [_holding(6161, REF)]
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: list(holding) if ref == REF else []),
+    )
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "6161" in reason, reason
+
+    holding.clear()
+    _session(store, "B", bundled_drivers()["claude"], REF)   # owned, no process
+    assert launch_gate.held_conversation_reason() is None, (
+        "the scalar pairing cannot ask about ownership, and does not pretend to"
+    )
+
+
+def test_a_payload_this_gate_cannot_read_falls_back_to_the_one_it_can(
+    store, monkeypatch, claude_store
+):
+    """Malformed, from a version this gate does not know, or missing a half.
+
+    Each resolves to the scalar reading, exactly as if the frame had never set
+    it. The gate stands between the user and their agent: an unreadable payload
+    is a reason to check less, never a reason to lose a launch — and never a
+    reason to skip the check the other variable still supports.
+    """
+    from hive_ide import launch_gate
+
+    _transcript(claude_store, REF)
+    record = _session(store, "A", bundled_drivers()["claude"], REF)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(store.home))
+    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", str(store.workspace_key))
+    monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
+    monkeypatch.setenv("HIVE_IDE_LAUNCH_REFERENCE", REF)
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: [_holding(7171, ref)] if ref == REF else []),
+    )
+
+    for payload in (
+        "{not json",
+        '{"v":2,"kind":"resume","driver":"claude","names":["x"]}',
+        '{"v":1,"kind":"resume","names":["x"]}',          # no driver to key on
+        '{"v":1,"kind":"resume","driver":"claude","names":[]}',
+        '{"v":1,"kind":"","driver":"claude","names":["x"]}',
+        "[]",
+    ):
+        monkeypatch.setenv("HIVE_IDE_LAUNCH_JSON", payload)
+        reason = launch_gate.held_conversation_reason()
+        assert reason and "7171" in reason, (payload, reason)
+        assert "x" not in reason, payload
+
+
+def test_a_reference_that_is_not_uuid_shaped_round_trips_to_the_gate(
+    store, monkeypatch
+):
+    """Why the payload is JSON and not a separated list.
+
+    A conversation reference is whatever the driver calls one — Codex resumes by
+    session name — so it is neither guaranteed UUID-shaped nor guaranteed free of
+    spaces. A space-separated list would hand the gate two references that do not
+    exist and lose the one that does.
+    """
+    import json
+
+    from hive_ide import launch_gate
+
+    named = "project chat"
+    registry = DriverRegistry()
+    registry.add_declarative(
+        "codex",
+        {
+            "command": ["codex"],
+            "resume_argv": ["codex", "resume"],
+            "resume_strategy": "conversation_id",
+            "capabilities": ["launch", "resume"],
+        },
+    )
+    record = _session(store, "A", registry.get("codex"), named)
+    frame = _frame(store, monkeypatch, registry)
+    monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
+    monkeypatch.setattr(ConversationHolders, "holders", classmethod(lambda cls, ref, **kw: []))
+
+    env = _queued_pane_env(frame, record, store, monkeypatch)
+    assert json.loads(env["HIVE_IDE_LAUNCH_JSON"])["names"] == [named]
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        ConversationHolders,
+        "holders",
+        classmethod(lambda cls, ref, **kw: [_holding(8181, ref)] if ref == named else []),
+    )
+
+    reason = launch_gate.held_conversation_reason()
+    assert reason and "8181" in reason, reason

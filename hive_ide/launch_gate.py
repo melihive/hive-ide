@@ -140,6 +140,81 @@ class IdeLaunchGate:
             self._sleep(min(self.POLL_SECONDS, remaining))
 
 
+def _frozen_launch() -> dict | None:
+    """The launch this pane's frame froze for the gate, or None when there is none.
+
+    `HIVE_IDE_LAUNCH_JSON` carries the whole launch — its kind, its driver and
+    every conversation its command names — because the one scalar fact the older
+    protocol carries cannot re-ask the question. An attach's argv holds an
+    ABBREVIATED reference, so the full one reaches the gate only here; and
+    ownership is keyed on `(driver, reference)`, which a `switch-driver` during
+    the wait would otherwise have the gate answer from the reloaded record.
+
+    Anything unreadable, malformed, from a version this gate does not know, or
+    missing a half the check needs resolves to None — which falls back to the
+    scalar protocol below, exactly as if the frame had never set it. This module
+    stands between the user and their agent: an unparsable payload is a reason to
+    check less, never a reason to lose a launch.
+
+    `json` is imported HERE rather than at module scope: this is the first thing
+    that runs in an agent pane and every import is paid once per pane, while this
+    function only ever runs at the end of a wait.
+    """
+    import json
+
+    raw = os.environ.get("HIVE_IDE_LAUNCH_JSON")
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("v") != 1:
+        return None
+    kind, driver, names = payload.get("kind"), payload.get("driver"), payload.get("names")
+    if not isinstance(kind, str) or not kind:
+        return None
+    # Both halves of the ownership key have to be frozen, or the lookup asks the
+    # store about a pair this launch never had.
+    if not isinstance(driver, str) or not driver:
+        return None
+    if not isinstance(names, list) or not names:
+        return None     # asked and answered: this launch joins no conversation
+    if not all(isinstance(name, str) and name for name in names):
+        return None
+    return {"kind": kind, "driver": driver, "names": names}
+
+
+def _release_refusal(frame, record, target, *, owned: bool) -> str | None:
+    """Why this launch must not start after all, from the guards that can say so.
+
+    Each one fails open on its OWN error rather than through one handler around
+    both: a store that cannot be scanned for an owner must not take the PROCESS
+    check with it, which is both the older guard and the evidence more likely to
+    be there. A definite refusal from either stops the release.
+
+    `owned` is false wherever the ownership key is not frozen — see
+    `held_conversation_reason`. The holder check needs only a reference, so it
+    runs in every pairing.
+    """
+    from .errors import HeldConversationError
+
+    if owned:
+        try:
+            frame.refuse_owned_conversation(record, target)
+        except HeldConversationError as exc:
+            return str(exc) or "its conversation belongs to another session"
+        except Exception:
+            pass
+    try:
+        frame.refuse_held_conversation(record, target)
+    except HeldConversationError as exc:
+        return str(exc) or "its conversation is held by another process"
+    except Exception:
+        pass
+    return None
+
+
 def held_conversation_reason(reference: str | None = None) -> str | None:
     """Why this launch must NOT start after all, re-checked at release.
 
@@ -152,25 +227,34 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
     window from an instant to seconds, so the check is made again at the end of
     it.
 
-    `reference` is the conversation the FROZEN command goes to, put in the pane's
-    environment by the frame that built the command. Without one there is nothing
-    to check: a launch that joins no conversation cannot duplicate a driver on
-    one, and an attach is given none because it joins its host on purpose.
-    Re-deriving it from the record here asks about a session that may have moved
-    on during the wait, while the command about to be `exec`ed has not.
+    What the FROZEN command joins is stated by the frame in the pane's
+    environment, never re-derived here: re-deriving asks about a session that may
+    have moved on during the wait, while the command about to be `exec`ed has
+    not. It arrives in the ENVIRONMENT rather than as an argument because the
+    frame and the gate can be different versions: a session pinned to an older
+    package source runs an older gate, whose parser would exit 2 on an argument
+    it has never seen — after the shell has already `exec`ed it, so the pane
+    would close with no agent. An unknown environment variable is ignored
+    instead, which is what lets the protocol grow.
 
-    It arrives in the ENVIRONMENT rather than as an argument because the frame
-    and the gate can be different versions: a session pinned to an older package
-    source runs an older gate, whose parser would exit 2 on an argument it has
-    never seen — after the shell has already `exec`ed it, so the pane would close
-    with no agent. An unknown environment variable is ignored instead.
+    Three readings, newest first:
 
-    The variable being ABSENT and being EMPTY mean different things, which is why
-    a frame that speaks this protocol always sets it: absent means an older frame
-    built the command and said nothing, so the record is asked exactly as that
-    frame's own gate would have asked it — dropping the check there would lose a
-    guard for the mixed pairing. Empty means this frame considered the question
-    and there is none: a fresh launch, or an attach joining its host on purpose.
+    - `HIVE_IDE_LAUNCH_JSON` — the whole launch (`_frozen_launch`). Both guards
+      run: the KIND keeps an attach's background-host exemption, so it is legal
+      against its own host and still refused by an unrelated holder, and the
+      frozen DRIVER lets ownership be asked about the pair this launch has.
+    - `HIVE_IDE_LAUNCH_REFERENCE` — one conversation, from a frame that speaks
+      only the scalar protocol. HOLDERS only: the driver half of the ownership
+      key is not frozen in that pairing, and a `switch-driver` during the wait
+      would have the owner lookup ask about a pair the launch never had. The
+      variable being ABSENT and being EMPTY still mean different things — absent
+      means an older frame said nothing, where the record is asked exactly as
+      that frame's own gate asked it, and empty means the frame considered the
+      question and there is none.
+    - neither — the record is asked, as above. Its selection is now PLURAL where
+      the stored command names more than one conversation; that widens a
+      record-derived check deliberately, and widening is not the thing this
+      protocol protects against.
 
     Fails OPEN in every direction except a definite refusal. No environment, no
     record, an unreadable process table or any error at all means launch: a
@@ -178,8 +262,7 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
     an agent for no reason.
     """
     try:
-        from .errors import HeldConversationError
-        from .frame import LAUNCH_RESUME, Frame, LaunchTarget
+        from .frame import LAUNCH_RESUME, LAUNCH_UNKNOWN, Frame, LaunchTarget
         from .store import StateStore
 
         declared = (
@@ -187,18 +270,37 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
             if reference is not None
             else os.environ.get("HIVE_IDE_LAUNCH_REFERENCE")
         )
-        if declared == "":
-            return None     # asked and answered: this launch joins nothing
-
+        # An explicit argument IS the scalar protocol: a caller stating one
+        # reference, which is how `main` is driven in a test.
+        frozen = _frozen_launch() if reference is None else None
+        if frozen is None and declared == "":
+            return None
         store = StateStore(
             os.environ["HIVE_IDE_STATE_HOME"], os.environ["HIVE_IDE_WORKSPACE_KEY"]
         )
         record = store.find_session(os.environ["HIVE_IDE_SESSION_ID"])
         if record is None:
             return None
-        if not declared and declared is not None:
-            return None
         frame = Frame(store, socket=os.environ.get("HIVE_IDE_TMUX_SOCKET") or "")
+        if frozen is not None:
+            primary, rest = frozen["names"][0], tuple(frozen["names"][1:])
+            # A destination stays a destination: where the frame could not
+            # establish one it froze what the command CARRIES, and reading that
+            # back as `reference` would state a landing place nothing proved.
+            unknown = frozen["kind"] == LAUNCH_UNKNOWN
+            return _release_refusal(
+                frame,
+                record,
+                LaunchTarget(
+                    frozen["kind"],
+                    frozen["driver"],
+                    None if unknown else primary,
+                    primary if unknown else None,
+                    (),
+                    rest,
+                ),
+                owned=True,
+            )
         if declared is None:
             # An older frame carried no answer. Ask the record the way that
             # frame's own gate did — by handing the check no target at all, so it
@@ -206,28 +308,21 @@ def held_conversation_reason(reference: str | None = None) -> str | None:
             # that goes with it. Labelling the command a RESUME here instead
             # refused a queued `claude attach` against the very host it was
             # queued to join (review round 7).
-            try:
-                frame.refuse_held_conversation(record)
-            except HeldConversationError as exc:
-                return str(exc) or "its conversation is held by another process"
-            return None
-        try:
-            # The command this pane will become, stated rather than re-derived.
-            frame.refuse_held_conversation(
-                record,
-                LaunchTarget(
-                    LAUNCH_RESUME,
-                    (record.get("driver") or {}).get("id"),
-                    declared,
-                    None,
-                    (),
-                ),
-            )
-        except HeldConversationError as exc:
-            return str(exc) or "its conversation is held by another process"
+            return _release_refusal(frame, record, None, owned=False)
+        return _release_refusal(
+            frame,
+            record,
+            LaunchTarget(
+                LAUNCH_RESUME,
+                (record.get("driver") or {}).get("id"),
+                declared,
+                None,
+                (),
+            ),
+            owned=False,
+        )
     except Exception:
         return None
-    return None
 
 
 def main(argv: list[str] | None = None) -> int:
