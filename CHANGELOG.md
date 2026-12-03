@@ -4,6 +4,8 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.0.0] - 2026-12-03
+
 ### Removed
 
 - **BREAKING: four published surfaces are gone.** Each had no caller and no way
