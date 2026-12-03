@@ -624,6 +624,16 @@ class IdeRelayout:
                     except OSError:
                         pass  # preserve the debounce helper's fail-open contract
                 return IdeRelayout.main(relayout_argv, debounced=True)
+        if not debounced:
+            # A positional entry carries no workspace key, so it cannot establish
+            # a socket directory -- and must not reuse one. Only the flag branch
+            # above pins, and `_tmux_env` is class state, so a flag call for
+            # workspace A used to leave A's `TMUX_TMPDIR` on the class and a
+            # later positional call resized A's windows. Unknown routes to the
+            # ambient environment, never to another workspace's pin. The flag
+            # branch re-enters with `debounced=True` AFTER pinning, which is the
+            # one case that legitimately keeps it.
+            IdeRelayout._tmux_env = None
         if len(argv) < 4:
             return 0
         sock = argv[1]

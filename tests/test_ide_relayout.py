@@ -827,3 +827,51 @@ def test_a_noncanonical_workspace_key_still_finds_the_pinned_directory(
             f"the key {key!r} missed the snapshot the store wrote; relayout would "
             "read this workspace and then drive a different tmux server"
         )
+
+
+def test_a_second_workspace_never_inherits_the_first_workspaces_socket_directory():
+    """The pin is per-invocation, not per-process.
+
+    `_tmux_env` is CLASS state, and only the `--state-home` branch of either
+    entry point pins it. So a flag call for workspace A left A's `TMUX_TMPDIR`
+    on the class, and the next call for workspace B inherited it -- under a
+    shared socket name that means nav selects A's windows and relayout resizes
+    them, with no error anywhere, because the directory is part of a tmux
+    address rather than a setting.
+
+    The two entries fix it at different levels because they know different
+    things. nav's positional branch carries its own workspace key, so it pins
+    its own. relayout's positional form carries no key at all, so it cannot
+    establish a directory and must fall back to the ambient environment --
+    unknown routing to the inert answer, never to another workspace's pin.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.relayout import IdeRelayout
+
+    stale = {"TMUX_TMPDIR": "/tmp/workspace-A-socket-dir"}
+    IdeNav._tmux_env = dict(stale)
+    IdeRelayout._tmux_env = dict(stale)
+    pinned: list[tuple[str, str]] = []
+    real_pin, real_tmux = IdeNav._pin_socket_dir, IdeNav._tmux
+    try:
+        # nav: the assertion has to go through `main`, because the FIX is the call
+        # site in its positional branch -- asserting on `_pin_socket_dir` directly
+        # would pass with the call site deleted, which is a test that observes
+        # nothing. `_tmux` returns empty so `main` takes its no-session exit.
+        IdeNav._pin_socket_dir = staticmethod(
+            lambda state_home, key: pinned.append((state_home, key))
+        )
+        IdeNav._tmux = staticmethod(lambda *_a, **_kw: "")
+        IdeNav.main(["nav", "/state-home", "/workspace/B", "sock", "next"])
+        assert pinned == [("/state-home", "/workspace/B")], (
+            f"the positional branch pinned {pinned!r}: it must pin its OWN "
+            "workspace, or it addresses whichever one pinned last"
+        )
+
+        # relayout: a positional entry establishes nothing, so it inherits nothing.
+        IdeRelayout.main(["relayout"])
+        assert IdeRelayout._tmux_env is None
+    finally:
+        IdeNav._pin_socket_dir, IdeNav._tmux = real_pin, real_tmux
+        IdeNav._tmux_env = None
+        IdeRelayout._tmux_env = None

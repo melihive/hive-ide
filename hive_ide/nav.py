@@ -142,6 +142,14 @@ class IdeNav:
                 sys.stderr.write("usage: ide_nav.py <state_home> <workspace> <socket> next|prev\n")
                 return 2
             skill_dir, repo, socket, direction = Path(argv[1]), argv[2], argv[3], argv[4]
+            # Pin here TOO. `_tmux_env` is class state, and only the flag branch
+            # above used to set it, so in one process a flag call for workspace A
+            # left A's `TMUX_TMPDIR` on the class and this positional call for B
+            # then addressed A's server -- selecting A's windows under a shared
+            # socket name. This branch knows its own workspace, so it pins its
+            # own; `_pin_socket_dir` assigns on every call, `None` included, so
+            # an unpinned workspace clears the previous one instead of inheriting.
+            IdeNav._pin_socket_dir(str(skill_dir), repo)
             current_session_id = IdeNav._tmux(
                 socket, ["display-message", "-p", "#{@hive_ide_session_id}"]
             )

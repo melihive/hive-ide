@@ -7012,6 +7012,7 @@ def test_an_explicit_resume_that_fails_does_not_start_a_fresh_chat(tmp_path, mon
     question: `LAUNCH_UNKNOWN` means "the destination cannot be established", and
     unknown must route to the inert outcome, never to a fresh start.
     """
+    from hive_ide.drivers import rendered_destination
     from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
 
     for command in (("claude", "--resume", "incident-review"), ("claude", "--continue")):
@@ -7028,12 +7029,26 @@ def test_an_explicit_resume_that_fails_does_not_start_a_fresh_chat(tmp_path, mon
         )
         frame = Frame(store)
         monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
-        monkeypatch.setattr(
-            frame, "prepare_agent_launch",
-            lambda _record, _c=command, **_kw: LaunchTarget(
-                LAUNCH_UNKNOWN, "claude", None, None, _c, (),
-            ),
-        )
+
+        # The KIND comes from the real classifier, never hardcoded here. Forcing
+        # LAUNCH_UNKNOWN made this test assert only "the frame refuses an unknown
+        # launch" while silently skipping the step that actually broke: with no
+        # reference rendered, `rendered_destination` used to answer FRESH for both
+        # of these commands, so the frame's retry was permitted and started a
+        # second conversation. A test that supplies the verdict under test cannot
+        # observe that -- so it is derived, and asserted, from the production path.
+        def _real_target(_record, _c=command, **_kw):
+            kind, ref = rendered_destination(
+                {"launch_argv": list(_c), "resume": {"strategy": "none", "reference": None}}
+            )
+            assert kind == LAUNCH_UNKNOWN, (
+                f"{' '.join(_c)} classified {kind!r}: a command that names a "
+                "conversation Hive cannot resolve must not be callable FRESH, or "
+                "the retry below is allowed to replace it with a new chat"
+            )
+            return LaunchTarget(kind, "claude", ref, None, _c, ())
+
+        monkeypatch.setattr(frame, "prepare_agent_launch", _real_target)
         calls = []
 
         def fake_run(argv, **kwargs):

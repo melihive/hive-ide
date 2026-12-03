@@ -5,8 +5,8 @@
     {
       "name": "a failed resume falls back to a fresh conversation again",
       "file": "hive_ide/frame.py",
-      "old": "                and selected.kind != LAUNCH_ATTACH\n                and not promised\n            ):",
-      "new": "                and selected.kind != LAUNCH_ATTACH\n            ):"
+      "old": "            if driver.get(\"id\") == \"claude\" and selected.kind == LAUNCH_FRESH:",
+      "new": "            if driver.get(\"id\") == \"claude\" and selected.kind != LAUNCH_ATTACH:"
     },
     {
       "name": "the promise is read as absent, so every launch may fall back",
@@ -23,20 +23,20 @@
     {
       "name": "the fallback is deleted outright instead of scoped",
       "file": "hive_ide/frame.py",
-      "old": "                and selected.kind != LAUNCH_ATTACH\n                and not promised\n            ):",
-      "new": "                and selected.kind != LAUNCH_ATTACH\n                and False\n            ):"
+      "old": "            if driver.get(\"id\") == \"claude\" and selected.kind == LAUNCH_FRESH:",
+      "new": "            if driver.get(\"id\") == \"claude\" and False:"
     },
     {
       "name": "the gate forgets the ids a command merely names",
       "file": "hive_ide/frame.py",
-      "old": "            reachable = selected.collides_with()\n            promised = reachable[0] if reachable else None",
+      "old": "            promised = reachable[0] if reachable else None",
       "new": "            promised = selected.reference or selected.carried"
     },
     {
       "name": "the refusal stops naming the conversation it did not resume",
       "file": "hive_ide/frame.py",
-      "old": "                    f\"points at {promised}.\"",
-      "new": "                    f\"points at it.\""
+      "old": "                    f\"points at {established}\" if established",
+      "new": "                    \"points at it\" if established"
     },
     {
       "name": "the refusal echoes the whole command again",
