@@ -2376,7 +2376,15 @@ class Frame:
             # So the fallback is for a launch that promised NOTHING. A fresh
             # start has no conversation to betray, and retrying it bare is the
             # kindness it was written for.
-            promised = selected.reference or selected.carried
+            # `collides_with()`, not `reference or carried`: a configured command
+            # can NAME a conversation without this installation having established
+            # it as the destination — `["claude", "--resume", "<uuid>"]` with no
+            # stored reference leaves both of those None while `named` holds the id.
+            # Gating on the narrower pair let exactly that configuration fall back
+            # to a fresh chat and report success. The guard already has one answer
+            # for "every conversation this command can reach"; this asks it.
+            reachable = selected.collides_with()
+            promised = reachable[0] if reachable else None
             if (
                 driver.get("id") == "claude"
                 and selected.kind != LAUNCH_ATTACH
@@ -2396,11 +2404,21 @@ class Frame:
                         "opened": "claude",
                     }
             if promised:
+                # Says only what was OBSERVED. "The conversation is untouched" was
+                # a claim this code cannot support: the user may have resumed, talked
+                # for an hour and then hit a crash, and a hook can move the reference
+                # while the agent runs. What is true is the exit status, that no
+                # second conversation was started, and where the session still points.
+                #
+                # The command itself is NOT echoed. A configured driver can carry a
+                # credential in its arguments (`--token …`), and this message goes to
+                # stderr. The executable and the exit status identify the launch
+                # without printing arbitrary argv.
                 raise HiveIdeError(
-                    f"The agent exited with status {result.returncode} without "
-                    f"resuming {promised}. The conversation is untouched and this "
-                    f"session still points at it; nothing was started in its place. "
-                    f"Tried: {shlex.join(argv)} (in {record['working_dir']})."
+                    f"{argv[0] if argv else 'The agent'} exited with status "
+                    f"{result.returncode} (in {record['working_dir']}). Hive did not "
+                    f"start a second conversation in its place; this session still "
+                    f"points at {promised}."
                 )
             raise HiveIdeError(f"The agent exited with status {result.returncode}.")
         self.clear_sleep(record)

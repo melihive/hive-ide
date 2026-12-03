@@ -4997,10 +4997,14 @@ def test_a_failed_resume_keeps_its_conversation_instead_of_starting_another(
         frame.current_chat(record)
 
     # The refusal names the conversation, so the user can act on it. Asserted as
-    # the PHRASE, not as the bare id: the message also echoes the command it
-    # tried, which contains the id, so `"conversation-1" in message` passes even
-    # when the sentence has stopped naming it.
-    assert "without resuming conversation-1" in str(failure.value)
+    # the PHRASE, not the bare id, so it cannot pass on an id that merely appears
+    # somewhere else in the text. It says what was observed and does NOT claim the
+    # conversation went untouched — the user may have resumed, talked, then crashed.
+    assert "still points at conversation-1" in str(failure.value)
+    assert "untouched" not in str(failure.value)
+    # And it must not echo the command: a configured driver can carry a credential
+    # in its arguments, and this message goes to stderr.
+    assert "--name" not in str(failure.value)
 
     launches = [call for call in calls if call[0][0] != "ps"]
     assert launches == [
@@ -5066,11 +5070,63 @@ def test_a_carried_conversation_is_kept_even_though_it_was_never_promised(
     with pytest.raises(HiveIdeError) as failure:
         frame.current_chat(record)
 
-    assert "without resuming carried-conversation" in str(failure.value)
+    assert "still points at carried-conversation" in str(failure.value)
     launches = [call for call in calls if call[0][0] != "ps"]
     assert launches == [
         (["custom-wrapper", "carried-conversation"], {"cwd": str(workspace)}),
     ], "a bare claude started on top of a conversation the command carried"
+
+
+def test_a_conversation_the_command_merely_names_is_not_betrayed(tmp_path, monkeypatch):
+    """`reference` and `carried` can both be None while the command names an id.
+
+    A configured `["claude", "--resume", "<uuid>"]` with no stored reference is
+    exactly that shape: this installation never established the destination, so
+    neither field is set, but `named` holds the id and the command plainly reaches
+    it. Gating the fallback on the narrower pair let this configuration open a fresh
+    chat and report success, so the gate asks `collides_with()` instead.
+    """
+    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="CHAT",
+        working_dir=workspace,
+        source=_source(),
+        driver=bundled_drivers()["claude"].resolve(
+            name="CHAT", working_dir=str(workspace), conversation_reference=None
+        ),
+    )
+    frame = Frame(store)
+    monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+    monkeypatch.setattr(
+        frame,
+        "prepare_agent_launch",
+        lambda _record, **_kw: LaunchTarget(
+            LAUNCH_UNKNOWN,
+            "claude",
+            None,                      # no established destination
+            None,                      # and nothing carried
+            ("claude", "--resume", "named-only"),
+            ("named-only",),           # but the command names one
+        ),
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
+    with pytest.raises(HiveIdeError) as failure:
+        frame.current_chat(record)
+
+    assert "still points at named-only" in str(failure.value)
+    launches = [call for call in calls if call[0] != "ps"]
+    assert launches == [["claude", "--resume", "named-only"]], (
+        "a fresh chat was opened on top of a conversation the command named")
 
 
 def test_a_launch_that_promises_nothing_still_retries_bare(tmp_path, monkeypatch):

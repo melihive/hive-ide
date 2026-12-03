@@ -1,6 +1,6 @@
 {
   "gate": "tests/test_protocol.py",
-  "filter": "failed_resume or promises_nothing or carried_conversation",
+  "filter": "failed_resume or promises_nothing or carried_conversation or merely_names",
   "mutants": [
     {
       "name": "a failed resume falls back to a fresh conversation again",
@@ -11,14 +11,14 @@
     {
       "name": "the promise is read as absent, so every launch may fall back",
       "file": "hive_ide/frame.py",
-      "old": "            promised = selected.reference or selected.carried",
+      "old": "            promised = reachable[0] if reachable else None",
       "new": "            promised = None"
     },
     {
       "name": "only the destination counts, so a carried id may be betrayed",
       "file": "hive_ide/frame.py",
-      "old": "            promised = selected.reference or selected.carried",
-      "new": "            promised = selected.reference"
+      "old": "            reachable = selected.collides_with()",
+      "new": "            reachable = (selected.reference,) if selected.reference else ()"
     },
     {
       "name": "the fallback is deleted outright instead of scoped",
@@ -27,10 +27,28 @@
       "new": "                and selected.kind != LAUNCH_ATTACH\n                and False\n            ):"
     },
     {
+      "name": "the gate forgets the ids a command merely names",
+      "file": "hive_ide/frame.py",
+      "old": "            reachable = selected.collides_with()\n            promised = reachable[0] if reachable else None",
+      "new": "            promised = selected.reference or selected.carried"
+    },
+    {
       "name": "the refusal stops naming the conversation it did not resume",
       "file": "hive_ide/frame.py",
-      "old": "                    f\"resuming {promised}. The conversation is untouched and this \"",
-      "new": "                    f\"resuming it. The conversation is untouched and this \""
+      "old": "                    f\"points at {promised}.\"",
+      "new": "                    f\"points at it.\""
+    },
+    {
+      "name": "the refusal echoes the whole command again",
+      "file": "hive_ide/frame.py",
+      "old": "                    f\"{argv[0] if argv else 'The agent'} exited with status \"",
+      "new": "                    f\"{shlex.join(argv)} exited with status \""
+    },
+    {
+      "name": "the refusal claims the conversation went untouched",
+      "file": "hive_ide/frame.py",
+      "old": "                    f\"start a second conversation in its place; this session still \"",
+      "new": "                    f\"start a second conversation; the conversation is untouched and still \""
     }
   ]
 }
