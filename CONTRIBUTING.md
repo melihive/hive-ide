@@ -11,4 +11,4 @@ python3 -m venv .venv-dev
 ```
 
 Keep the standalone package host-neutral. Host-specific workspace, plan, and command
-behavior belongs behind adapters or plugin entry points.
+behavior belongs behind plugin entry points.

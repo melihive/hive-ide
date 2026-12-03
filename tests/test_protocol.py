@@ -12,12 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from hive_ide import PROTOCOL_VERSION, SCHEMA_VERSION
-from hive_ide.activity import IdeActivity
-from hive_ide.adapters import (
-    DefaultCommandSurface,
-    DefaultPlanAdapter,
-    DefaultWorkspaceAdapter,
-)
 from hive_ide.cli import main
 from hive_ide.config import _editor_argv, configured_registry
 from hive_ide.conversation import ConversationGuard
@@ -5917,72 +5911,6 @@ def test_seen_acknowledges_waiting_status(tmp_path):
     assert store.find_session(record["id"])["last_active"] == original_last_active
 
 
-def test_activity_is_environment_gated(tmp_path, monkeypatch):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    store = StateStore(tmp_path / "state", workspace)
-    record = store.create_session(
-        name="ACTIVE",
-        working_dir=workspace,
-        source=_source(),
-        driver=_term(),
-    )
-    for key in (
-        "HIVE_IDE_STATE_HOME",
-        "HIVE_IDE_WORKSPACE_KEY",
-        "HIVE_IDE_SESSION_ID",
-        "HIVE_IDE_TMUX_SOCKET",
-        "TMUX_PANE",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    assert not IdeActivity.mark(IdeActivity.KIND_TASK)
-
-    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(store.home))
-    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", store.workspace_key)
-    monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
-    assert IdeActivity.mark(IdeActivity.KIND_TASK, label="Tests")
-    assert store.read("activity", record["id"])["label"] == "Tests"
-    assert IdeActivity.clear()
-
-
-def test_activity_uses_tagged_tmux_pane_over_stale_environment(tmp_path, monkeypatch):
-    stale_workspace = tmp_path / "stale"
-    live_workspace = tmp_path / "live"
-    stale_workspace.mkdir()
-    live_workspace.mkdir()
-    stale = StateStore(tmp_path / "state", stale_workspace)
-    live = StateStore(tmp_path / "state", live_workspace)
-    stale_record = stale.create_session(
-        name="STALE",
-        working_dir=stale_workspace,
-        source=_source(),
-        driver=_term(),
-    )
-    live_record = live.create_session(
-        name="LIVE",
-        working_dir=live_workspace,
-        source=_source(),
-        driver=_term(),
-    )
-    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(live.home))
-    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", stale.workspace_key)
-    monkeypatch.setenv("HIVE_IDE_SESSION_ID", stale_record["id"])
-    monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", "hive-ide-next-test")
-    monkeypatch.setenv("TMUX_PANE", "%7")
-
-    def fake_run(argv, **kwargs):
-        assert argv[:4] == ["tmux", "display-message", "-p", "-t"]
-        return SimpleNamespace(
-            returncode=0,
-            stdout=f"{live.workspace_key}\t{live_record['id']}\n",
-        )
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    assert IdeActivity.mark(IdeActivity.KIND_RELEASE, label="Deploy")
-    assert live.read("activity", live_record["id"])["kind"] == "release"
-    assert stale.read("activity", stale_record["id"]) is None
-
-
 def test_create_uses_the_configured_default_source(tmp_path, capsys):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -7071,26 +6999,6 @@ def test_a_stale_pane_id_with_no_server_evidence_is_still_unknown(
 
     assert frame.caller_server() is None
     assert frame.pane_is_caller("%16") is None
-
-
-def test_default_adapters_are_complete_noops(tmp_path):
-    """`hive_ide.adapters` is a PUBLISHED extension point, not dead code.
-
-    It has no caller in this package and no entry-point group, which is exactly
-    what a host-facing protocol looks like from the inside -- and CONTRIBUTING.md
-    directs host-specific workspace, plan and command behaviour "behind adapters
-    or plugin entry points". An outside host importing `WorkspaceAdapter` is the
-    documented use, so removing the module is a MAJOR-version decision, not a
-    cleanup. This test is what keeps it from reading as unreferenced to the next
-    survey; the docstring is what keeps it from being deleted anyway.
-    """
-    workspace = DefaultWorkspaceAdapter().resolve(tmp_path)
-    assert workspace.key == str(tmp_path.resolve())
-    plan = DefaultPlanAdapter().resolve(None, workspace)
-    assert plan == {"path": None, "active_task": None}
-    assert DefaultPlanAdapter().active_task(plan) is None
-    assert DefaultCommandSurface().before_create(workspace, "TEST") is None
-    assert DefaultCommandSurface().after_archive({}) is None
 
 
 def test_an_explicit_resume_that_fails_does_not_start_a_fresh_chat(tmp_path, monkeypatch):
