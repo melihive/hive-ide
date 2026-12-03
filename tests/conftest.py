@@ -300,3 +300,39 @@ def _isolated_caller_identity():
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
+
+
+@pytest.fixture
+def drivers_on_path(monkeypatch, tmp_path):
+    """Make the bundled driver executables resolve, whatever the host has installed.
+
+    A test about conversation CLAIMS must not also be a test about whether the
+    machine running it happens to have `codex` installed. `claude` and `codex` are
+    not installable on a GitHub runner, so two claim tests passed on a developer
+    laptop and failed on EVERY CI job from 2026-12-01 onward with
+
+        hive-ide: Driver 'codex' is unavailable: not on PATH.
+
+    The availability probe (`drivers.py:231`) exits before the collision logic
+    under test is ever reached, so the assertion that failed was never about the
+    behaviour the test is named for.
+
+    Scoped deliberately: only the bundled driver COMMAND NAMES are answered, and
+    every other lookup falls through to the real `shutil.which`, so tmux, git and
+    the platform skips keep their honest probe. Use this only where the test ends
+    before anything is executed - it makes a driver look present, not work.
+    """
+    from hive_ide.drivers import bundled_drivers
+
+    names = {driver.command[0] for driver in bundled_drivers().values()}
+    stand_in = tmp_path / "fake-bin"
+    stand_in.mkdir(exist_ok=True)
+    real_which = shutil.which
+
+    def which(command, *args, **kwargs):
+        if command in names:
+            return str(stand_in / Path(command).name)
+        return real_which(command, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which)
+    return stand_in

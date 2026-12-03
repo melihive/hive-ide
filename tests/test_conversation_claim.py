@@ -741,7 +741,7 @@ def test_a_rival_claim_in_another_workspace_is_reported_not_resolved(
 
 
 def test_switch_driver_refuses_a_conversation_claimed_in_another_workspace(
-    tmp_path, claude_store, capsys
+    tmp_path, claude_store, capsys, drivers_on_path
 ):
     """The sixth path to the same deletion, found by the design review.
 
@@ -886,7 +886,7 @@ def test_restore_checks_a_legacy_archive_that_owns_through_its_launch(
 
 
 def test_switch_driver_proceeds_when_the_target_could_not_take_the_conversation(
-    tmp_path, claude_store, capsys
+    tmp_path, claude_store, capsys, drivers_on_path
 ):
     """A refusal has to be about a collision that could actually happen.
 
