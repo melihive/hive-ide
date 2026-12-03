@@ -1059,7 +1059,7 @@ class Frame:
         The check runs before the read because exec is one-way: a pid that is
         no longer the server when checked cannot hand back the server's env.
         """
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return None
         if self._is_tmux_server(pid):
@@ -1136,13 +1136,6 @@ class Frame:
             ]
         except OSError:
             return []
-
-    def _pane_pid(self, pane_id: str) -> int | None:
-        result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
-        if result.returncode != 0:
-            return None
-        value = result.stdout.strip()
-        return int(value) if value.isdigit() else None
 
     @staticmethod
     def _process_tree(pid: int) -> list[int]:
@@ -1915,7 +1908,7 @@ class Frame:
         ).stdout.strip()
         if current == "micro":
             return True
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return False
         return any(
@@ -1967,7 +1960,7 @@ class Frame:
         flags = self.PLAN_PANE_VIEWER_FLAGS.get(name) if name else None
         if not flags:
             return False
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return False
         for candidate in self._process_tree(pid):
@@ -2444,11 +2437,7 @@ class Frame:
         pane_id = (self.role_panes(record["id"]) or {}).get("agent")
         if not pane_id:
             return None
-        result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
-        if result.returncode != 0:
-            return None
-        raw = result.stdout.strip()
-        return int(raw) if raw.isdigit() else None
+        return self.pane_pid(pane_id)
 
     def driver_registry(self) -> DriverRegistry:
         """The drivers THIS installation defines, declarative ones included.
@@ -2907,7 +2896,14 @@ class Frame:
             )
 
     def pane_pid(self, pane_id: str) -> int | None:
-        """The pane's root process, or None when tmux will not say."""
+        """The pane's root process, or None when tmux will not say.
+
+        `None` is UNKNOWN, not "no process": tmux declining to answer and a pane
+        with nothing in it are different states, and callers that stale-check a
+        lease depend on the difference. There used to be an identical private
+        `_pane_pid` beside this, which other modules reached through instead --
+        `pane_lease` among them, which is what a public one is for.
+        """
         result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
         if result.returncode != 0:
             return None

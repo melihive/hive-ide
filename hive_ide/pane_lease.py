@@ -425,7 +425,7 @@ class PaneLeases:
                     raise HiveIdeError(
                         result.stderr.strip() or "Could not start pane supervisor."
                     )
-                lease["pid"] = self.frame._pane_pid(pane)
+                lease["pid"] = self.frame.pane_pid(pane)
                 lease["pid_start"] = process_start(lease["pid"])
                 if not lease["pid"]:
                     raise HiveIdeError("tmux did not report the supervisor pid.")

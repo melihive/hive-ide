@@ -88,7 +88,7 @@ def test_generated_tokens_never_start_with_dash(tmp_path, monkeypatch):
     frame.pane_is_caller.return_value = False
     frame._environment.return_value = []
     frame._record_python.return_value = "/usr/bin/python3"
-    frame._pane_pid.return_value = os.getpid()
+    frame.pane_pid.return_value = os.getpid()
     frame.tmux.return_value = subprocess.CompletedProcess([], 0, "off\n", "")
     monkeypatch.setattr(
         pane_lease.subprocess,
