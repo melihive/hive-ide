@@ -18,7 +18,7 @@ import os
 import pytest
 
 from hive_ide.agents import AgentResumeState
-from hive_ide.errors import HiveIdeError, UsageError
+from hive_ide.errors import HiveIdeError
 from hive_ide.frame import Frame
 from hive_ide.holders import ConversationHolders
 from hive_ide.store import StateStore

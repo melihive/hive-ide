@@ -204,8 +204,8 @@ def _stages(store: StateStore, session_id: str) -> list[str]:
     return [entry["stage"] for entry in document.get("entries") or []]
 
 
-def _pane_pids(frame: Frame, roles: dict[str, str]) -> dict[str, int | None]:
-    return {role: frame._pane_pid(pane_id) for role, pane_id in roles.items()}
+def __pane_pids(frame: Frame, roles: dict[str, str]) -> dict[str, int | None]:
+    return {role: frame.pane_pid(pane_id) for role, pane_id in roles.items()}
 
 
 # -- caller identity: the tri-state truth table ----------------------------------------
@@ -387,7 +387,7 @@ def test_unknown_caller_location_defers_rebuild_and_skips_pane_helpers(
     live, label, marker, tmux
 ):
     roles = live.frame.role_panes(live.record["id"])
-    pids_before = _pane_pids(live.frame, roles)
+    pids_before = __pane_pids(live.frame, roles)
     live.identity(
         pane=roles["agent"],
         marker=live.socket if marker == "this" else marker,
@@ -413,7 +413,7 @@ def test_unknown_caller_location_defers_rebuild_and_skips_pane_helpers(
     assert live.frame.respawn_role_pane(live.record, "sidebar", roles["sidebar"]) is False
     assert live.frame.refresh_plan_pane(live.record) is False
     assert live.frame.sidebar_refresh_target(live.record) is None
-    assert _pane_pids(live.frame, roles) == pids_before
+    assert __pane_pids(live.frame, roles) == pids_before
 
 
 def test_a_caller_with_no_tmux_variables_at_all_is_outside(live, monkeypatch):
@@ -465,7 +465,7 @@ def test_a_caller_that_still_has_tmux_defers_when_the_kernel_cannot_tell(
     variables is a verdict, so this must stay a deferral.
     """
     roles = live.frame.role_panes(live.record["id"])
-    pids_before = _pane_pids(live.frame, roles)
+    pids_before = __pane_pids(live.frame, roles)
     live.identity(pane=None, marker=live.socket, tmux=f"{live.frame.socket_path()},1,0")
     monkeypatch.setattr(Frame, "_pane_membership", lambda self: (None, True))
 
@@ -473,7 +473,7 @@ def test_a_caller_that_still_has_tmux_defers_when_the_kernel_cannot_tell(
     assert live.frame.caller_location(live.window) is None
     assert live.frame.rebuild(live.record)["reason"] == "caller-location-unknown"
     assert _window_ids(live.frame) == [live.window]
-    assert _pane_pids(live.frame, roles) == pids_before
+    assert __pane_pids(live.frame, roles) == pids_before
 
 
 def test_a_caller_provably_outside_every_pane_may_act_on_one(live, monkeypatch):
@@ -815,7 +815,7 @@ def test_pane_identity_is_the_root_process_not_a_descendant(live):
     """A background job the agent spawned with another session id (or none) is
     not evidence of what tmux spawned the pane with."""
     roles = live.frame.role_panes(live.record["id"])
-    root_pid = live.frame._pane_pid(roles["agent"])
+    root_pid = live.frame.pane_pid(roles["agent"])
     assert root_pid is not None
     # The term pane runs `sh -c "…; /bin/sh; …"`: send a background job to that
     # interactive shell so a grandchild of the pane root carries session B.
@@ -872,7 +872,7 @@ def test_pane_identity_falls_back_to_direct_children_only(tmp_path, monkeypatch)
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     frame = Frame(StateStore(tmp_path / "state", workspace), socket=THIS)
-    monkeypatch.setattr(frame, "_pane_pid", lambda _pane_id: 100)
+    monkeypatch.setattr(frame, "pane_pid", lambda _pane_id: 100)
     children = {100: [102, 101], 101: [200], 102: [], 200: []}
     monkeypatch.setattr(Frame, "_child_pids", staticmethod(lambda pid: children.get(pid, [])))
     envs: dict[int, dict[str, str]] = {}
@@ -904,7 +904,7 @@ def test_pane_identity_falls_back_to_direct_children_only(tmp_path, monkeypatch)
     assert frame.pane_hive_ide_env("%9") is None
 
     # Pane pid unresolved: unobserved.
-    monkeypatch.setattr(frame, "_pane_pid", lambda _pane_id: None)
+    monkeypatch.setattr(frame, "pane_pid", lambda _pane_id: None)
     assert frame.pane_hive_ide_env("%9") is None
 
 
@@ -915,7 +915,7 @@ def test_pane_identity_is_unknown_while_the_pid_is_the_tmux_server_fork(tmp_path
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     frame = Frame(StateStore(tmp_path / "state", workspace), socket=THIS)
-    monkeypatch.setattr(frame, "_pane_pid", lambda _pane_id: 100)
+    monkeypatch.setattr(frame, "pane_pid", lambda _pane_id: 100)
     monkeypatch.setattr(Frame, "_child_pids", staticmethod(lambda _pid: []))
     server_env = {"HIVE_IDE_SESSION_ID": "server-session", "PATH": "x"}
     monkeypatch.setattr(Frame, "_process_env", staticmethod(lambda _pid: dict(server_env)))
@@ -949,7 +949,7 @@ def test_tmux_server_fork_is_detected_from_the_real_process_name(tmp_path, monke
         proc = subprocess.Popen([sys.executable, "-c", script, name, str(ready)], env=env)
         try:
             assert _wait_for(ready.exists)
-            monkeypatch.setattr(frame, "_pane_pid", lambda _pane_id, pid=proc.pid: pid)
+            monkeypatch.setattr(frame, "pane_pid", lambda _pane_id, pid=proc.pid: pid)
             observed = frame.pane_hive_ide_env("%9")
             if server:
                 assert observed is None
@@ -962,7 +962,7 @@ def test_tmux_server_fork_is_detected_from_the_real_process_name(tmp_path, monke
 
 def test_respawn_helpers_refuse_the_callers_own_pane(live):
     roles = live.frame.role_panes(live.record["id"])
-    pids_before = _pane_pids(live.frame, roles)
+    pids_before = __pane_pids(live.frame, roles)
 
     live.inside("plan")
     assert live.frame.refresh_plan_pane(live.record) is False
@@ -972,7 +972,7 @@ def test_respawn_helpers_refuse_the_callers_own_pane(live):
     live.inside("sidebar")
     assert live.frame.refresh_sidebar_if_needed(live.record) is False
 
-    assert _pane_pids(live.frame, roles) == pids_before
+    assert __pane_pids(live.frame, roles) == pids_before
 
 
 def test_unobservable_panes_never_authorize_a_rebuild(live, monkeypatch):
@@ -1625,7 +1625,7 @@ def test_an_unreadable_process_table_is_not_an_invitation_to_rebuild(live, monke
     merely silent about the terminal. Nothing observed means nothing concluded.
     """
     roles = live.frame.role_panes(live.record["id"])
-    pids_before = _pane_pids(live.frame, roles)
+    pids_before = __pane_pids(live.frame, roles)
     live.identity(pane=None, marker=live.socket, tmux=None)
     monkeypatch.setattr(Frame, "caller_ancestry", lambda self: None)
 
@@ -1634,7 +1634,7 @@ def test_an_unreadable_process_table_is_not_an_invitation_to_rebuild(live, monke
     assert live.frame.caller_location(live.window) is None
     assert live.frame.rebuild(live.record)["reason"] == "caller-location-unknown"
     assert _window_ids(live.frame) == [live.window]
-    assert _pane_pids(live.frame, roles) == pids_before
+    assert __pane_pids(live.frame, roles) == pids_before
 
 
 def test_a_readable_table_with_no_terminal_still_settles_it(live, monkeypatch):

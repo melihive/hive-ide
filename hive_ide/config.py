@@ -144,16 +144,13 @@ def _sidebar_config(
     icons = incoming.get("icons") or {}
     if not isinstance(icons, dict):
         raise UsageError("Config field 'sidebar.icons' must be an object.")
-    legacy_agents = ((config.get("theme") or {}).get("agents") or {})
-    legacy_driver_icons = {
-        driver_id: definition["icon"]
-        for driver_id, definition in legacy_agents.items()
-        if isinstance(definition, dict) and definition.get("icon")
-    }
+    # `theme.agents.<id>.icon` fed driver icons until 4.0.0. Removed as a
+    # documented breaking change: no machine on the fleet carried a `theme` key at
+    # all. `theme` ITSELF is still live and resolved below; only this shim is gone.
     incoming_drivers = icons.get("drivers") or {}
     if not isinstance(incoming_drivers, dict):
         raise UsageError("Config field 'sidebar.icons.drivers' must be an object.")
-    driver_overrides = {**legacy_driver_icons, **incoming_drivers}
+    driver_overrides = dict(incoming_drivers)
     providers_incoming = icons.get("providers") or {}
     if not isinstance(providers_incoming, dict):
         raise UsageError("Config field 'sidebar.icons.providers' must be an object.")

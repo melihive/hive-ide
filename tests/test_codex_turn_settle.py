@@ -16,7 +16,6 @@ from pathlib import Path
 import pytest
 
 from hive_ide.drivers import ConversationProbe, bundled_drivers
-from hive_ide.frame import Frame
 from hive_ide.hook import IdeHook
 from hive_ide.state_compat import StateIO
 from hive_ide.store import StateStore

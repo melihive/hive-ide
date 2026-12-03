@@ -1059,7 +1059,7 @@ class Frame:
         The check runs before the read because exec is one-way: a pid that is
         no longer the server when checked cannot hand back the server's env.
         """
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return None
         if self._is_tmux_server(pid):
@@ -1137,13 +1137,6 @@ class Frame:
         except OSError:
             return []
 
-    def _pane_pid(self, pane_id: str) -> int | None:
-        result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
-        if result.returncode != 0:
-            return None
-        value = result.stdout.strip()
-        return int(value) if value.isdigit() else None
-
     @staticmethod
     def _process_tree(pid: int) -> list[int]:
         if sys.platform == "darwin":
@@ -1203,25 +1196,6 @@ class Frame:
             for role, _, pane_id in [line.partition("\t")]
             if role and pane_id
         }
-
-    def _pane_indices(self, window_id: str) -> dict[int, str]:
-        result = self.tmux(
-            [
-                "list-panes",
-                "-t",
-                window_id,
-                "-F",
-                "#{pane_index}\t#{pane_id}",
-            ]
-        )
-        if result.returncode != 0:
-            return {}
-        rows: dict[int, str] = {}
-        for line in result.stdout.splitlines():
-            index, _, pane_id = line.partition("\t")
-            if index.isdigit() and pane_id:
-                rows[int(index)] = pane_id
-        return rows
 
     def _pane_rows(self, window_id: str) -> list[tuple[int, str, str]]:
         result = self.tmux(
@@ -1934,7 +1908,7 @@ class Frame:
         ).stdout.strip()
         if current == "micro":
             return True
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return False
         return any(
@@ -1986,7 +1960,7 @@ class Frame:
         flags = self.PLAN_PANE_VIEWER_FLAGS.get(name) if name else None
         if not flags:
             return False
-        pid = self._pane_pid(pane_id)
+        pid = self.pane_pid(pane_id)
         if pid is None:
             return False
         for candidate in self._process_tree(pid):
@@ -2361,7 +2335,63 @@ class Frame:
             # conversation is running in the background, and starting a new one
             # under this session's name would hide it behind a chat that looks
             # like it.
-            if driver.get("id") == "claude" and selected.kind != LAUNCH_ATTACH:
+            #
+            # Neither does a failed RESUME, for the same reason one step removed.
+            # A launch that promised a conversation and then started a different
+            # one is indistinguishable, afterwards, from the promised one having
+            # been lost: the new conversation takes the session's name and its
+            # pane, the frame records the new id, and the promised one is filed
+            # into `resume_history` without a word. Observed 2026-12-03 on the
+            # `RFR` session — eight ids, seven of them forty-line stubs, while
+            # the 2632-line conversation it kept promising sat untouched on disk.
+            # Nothing was lost either time; it was unreachable, which reads as
+            # loss and is worse, because nothing reports it.
+            #
+            # So the fallback is for a launch that promised NOTHING. A fresh
+            # start has no conversation to betray, and retrying it bare is the
+            # kindness it was written for.
+            # `collides_with()`, not `reference or carried`: a configured command
+            # can NAME a conversation without this installation having established
+            # it as the destination — `["claude", "--resume", "<uuid>"]` with no
+            # stored reference leaves both of those None while `named` holds the id.
+            # Gating on the narrower pair let exactly that configuration fall back
+            # to a fresh chat and report success. The guard already has one answer
+            # for "every conversation this command can reach"; this asks it.
+            reachable = selected.collides_with()
+            promised = reachable[0] if reachable else None
+            # ONLY a launch whose destination is established as FRESH may retry.
+            # Gating on "no conversation id was found" was too weak: an explicit
+            # `claude --resume incident-review` or `claude --continue` names no
+            # UUID, so nothing landed in `collides_with()` and the retry ran --
+            # substituting a brand-new chat for the one the user asked to continue,
+            # which is the whole defect this guard exists to stop. `LAUNCH_UNKNOWN`
+            # is precisely "the destination cannot be established" and the drivers
+            # module already refuses to fold it into either other kind; honouring
+            # that here is `unknown-is-not-a-verdict` applied to a launch. Attach
+            # is excluded by construction, since it is never FRESH.
+            if driver.get("id") == "claude" and selected.kind == LAUNCH_FRESH:
+                # RE-READ before retrying. `selected` was resolved before the agent
+                # started, and a fresh launch ACQUIRES a conversation while it runs
+                # -- the hook writes the id as soon as the first turn lands. So a
+                # user can open a fresh chat, talk for an hour, hit a crash, and the
+                # pre-run verdict still says "there is nothing here to lose", which
+                # permits the retry to open a SECOND chat under the same name. That
+                # is the same defect as replacing a resumed conversation, one step
+                # later in time, and a stale read is what hides it.
+                current = self.store.read("sessions", record["id"]) or record
+                acquired = (
+                    ((current.get("driver") or {}).get("resume") or {}).get("reference")
+                )
+                if acquired:
+                    # Reported as what it is -- acquired mid-run, not resumed -- so
+                    # the message never claims a destination this launch was given.
+                    raise HiveIdeError(
+                        f"{argv[0] if argv else 'The agent'} exited with status "
+                        f"{result.returncode} (in {record['working_dir']}). It "
+                        f"started fresh and took conversation {acquired} while it "
+                        f"ran, so Hive did not start a second conversation in its "
+                        f"place."
+                    )
                 fallback_argv = ["claude"]
                 name = " ".join(str(record.get("name") or "").split())
                 if name:
@@ -2375,6 +2405,40 @@ class Frame:
                         "driver": driver.get("id"),
                         "opened": "claude",
                     }
+            # What may be NAMED back to the user is only a reference this
+            # installation established -- `selected.reference`. `collides_with()`
+            # also reports ids merely SCANNED out of the command, and that scan
+            # matches any UUID-shaped argument, `--token=<uuid>` included; printing
+            # the first of those to stderr would publish a credential. So the
+            # message names the destination when we promised one, and otherwise
+            # says a conversation is still pointed at without quoting it.
+            established = selected.reference if selected.reference in (reachable or ()) else None
+            if promised:
+                # Says only what was OBSERVED. "The conversation is untouched" was
+                # a claim this code cannot support: the user may have resumed, talked
+                # for an hour and then hit a crash, and a hook can move the reference
+                # while the agent runs. What is true is the exit status, that no
+                # second conversation was started, and where the session still points.
+                #
+                # The command itself is NOT echoed. A configured driver can carry a
+                # credential in its arguments (`--token …`), and this message goes to
+                # stderr. The executable and the exit status identify the launch
+                # without printing arbitrary argv.
+                # Says what Hive ATTEMPTED, not what the session points at NOW.
+                # `established` was resolved BEFORE the agent ran, so a concurrent
+                # `attach-conversation` can persist a different reference while it
+                # runs -- and then "this session still points at X" is a
+                # present-tense claim about state this code last saw minutes ago.
+                # The attempt is a fact we observed; the current pointer is not.
+                tried = (
+                    f"was resuming {established}" if established
+                    else "was resuming the conversation its command names"
+                )
+                raise HiveIdeError(
+                    f"{argv[0] if argv else 'The agent'} exited with status "
+                    f"{result.returncode} (in {record['working_dir']}). Hive did not "
+                    f"start a second conversation in its place; it {tried}."
+                )
             raise HiveIdeError(f"The agent exited with status {result.returncode}.")
         self.clear_sleep(record)
         self._clear_open_error(record)
@@ -2418,11 +2482,7 @@ class Frame:
         pane_id = (self.role_panes(record["id"]) or {}).get("agent")
         if not pane_id:
             return None
-        result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
-        if result.returncode != 0:
-            return None
-        raw = result.stdout.strip()
-        return int(raw) if raw.isdigit() else None
+        return self.pane_pid(pane_id)
 
     def driver_registry(self) -> DriverRegistry:
         """The drivers THIS installation defines, declarative ones included.
@@ -2881,7 +2941,14 @@ class Frame:
             )
 
     def pane_pid(self, pane_id: str) -> int | None:
-        """The pane's root process, or None when tmux will not say."""
+        """The pane's root process, or None when tmux will not say.
+
+        `None` is UNKNOWN, not "no process": tmux declining to answer and a pane
+        with nothing in it are different states, and callers that stale-check a
+        lease depend on the difference. There used to be an identical private
+        `_pane_pid` beside this, which other modules reached through instead --
+        `pane_lease` among them, which is what a public one is for.
+        """
         result = self.tmux(["display-message", "-p", "-t", pane_id, "#{pane_pid}"])
         if result.returncode != 0:
             return None
@@ -4148,9 +4215,22 @@ class Frame:
             ],
         )
         # A FORMAT here, not an if-shell: tmux chooses the VALUE of -w/-h.
+        #
+        # The `%` sits OUTSIDE the ternary, and that is not cosmetic. tmux runs
+        # `display-message`/format output through strftime, and the two libcs
+        # disagree about a `%` that emerges from inside `#{?...}`: glibc keeps it,
+        # BSD (macOS) eats it. Measured on both, tmux 3.8 either side:
+        #
+        #     #{?x,96%,52%}   ->  Linux "52%"   macOS "52"     <- `-w 52` is CELLS
+        #     #{?x,96,52}%    ->  Linux "52%"   macOS "52%"
+        #
+        # So the inside form silently sized every popup on macOS in columns
+        # instead of percent -- a 52-cell box on a wide screen, and on a phone a
+        # "96%" popup that is 96 cells wide. Keeping the ternary purely numeric
+        # and appending the literal `%` gives the same string on both platforms.
         mobile_popup = IdeLayout.tmux_popup_mobile_format()
-        new_popup_width = "#{?" + mobile_popup + ",96%,52%}"
-        new_popup_height = "#{?" + mobile_popup + ",92%,42%}"
+        new_popup_width = "#{?" + mobile_popup + ",96,52}%"
+        new_popup_height = "#{?" + mobile_popup + ",92,42}%"
         if key := keys.get("new"):
             self.tmux(
                 [
@@ -4572,7 +4652,7 @@ class Frame:
 
     def verify_user_config(self) -> list[str]:
         findings: list[str] = []
-        for path in (Path.home() / ".tmux.conf", Path.home() / ".config/tmux/tmux.conf"):
+        for path in (Path.home() / name for name in self.USER_CONFS):
             if not path.exists():
                 continue
             try:

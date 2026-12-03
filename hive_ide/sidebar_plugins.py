@@ -255,63 +255,51 @@ class CheckoutProvider:
         }
 
     def value(self, state_home: Path, session: dict[str, Any]) -> str | None:
-        hive = ((session.get("host") or {}).get("hive") or {})
-        legacy = hive.get("legacy_record") or {}
         working_dir = session.get("working_dir") or session.get("cwd")
-        if working_dir:
-            # A `stat`, not a probe: it costs no process, it is always current, and
-            # it is what keeps a deleted — or recreated — checkout truthful between
-            # two refresh passes. `inspect_linked_checkout` answers the same way for
-            # an absent directory, so this is the old verdict reached without git.
-            if not Path(str(working_dir)).expanduser().is_dir():
-                return "missing"
-            workspace_key = session.get("workspace_key") or session.get("repo")
-            observed = (
-                self._reader.fresh(state_home, workspace_key, working_dir)
-                if workspace_key
-                else None
-            )
-            # A MISS IS NOT AN OBSERVATION. Falling through from here would reach
-            # `worktree_ahead` below and paint `shipped` from a record written when
-            # the worktree last shipped, over a checkout that has since moved on.
-            # Nothing is a truthful answer; the refresher fills it in next pass.
-            if observed is None:
-                return None
-            if observed.state == "missing":
-                # The directory is back. `missing` is the one verdict a `stat` can
-                # settle on its own, and it just did — an observation from before the
-                # path returned is not evidence. The next pass re-probes it.
-                return None
-            # Inside the draw age the observation is drawn as it stands, `shipped`
-            # included: the user chose a stale icon over a blank column, and chose
-            # again on 2026-11-25 to widen how stale it may be. The reader is a
-            # `stat` and a parse, so there is no memoization here to go stale on top
-            # of it, and `cache_seconds` above is only a compatibility surface --
-            # the per-instance window whose absence from every cross-pane paint was
-            # this phase's original bug is consulted by nothing here.
-            return observed.state
-
-        running_subagents = _subagent_count(
-            session, StateIO.read_session_status(state_home, session)
-        )
-        if (
-            session.get("worktree_merged")
-            or hive.get("worktree_merged")
-            or legacy.get("worktree_merged")
-        ):
-            if running_subagents:
-                return "busy"
-            return "missing"
-        ahead = (
-            session.get("worktree_ahead")
-            if "worktree_ahead" in session
-            else hive.get("worktree_ahead", legacy.get("worktree_ahead"))
-        )
-        if ahead is False:
-            return "shipped"
         if not working_dir:
+            # UNKNOWN, not absent. `StateStore.create_session` takes `working_dir`
+            # as a required keyword and writes it resolved, and `state_compat`
+            # mirrors it to `cwd`, so a record carrying neither is one this code
+            # could not read -- never a session with no checkout. The inert answer
+            # is the only honest one.
+            #
+            # What stood here was a SECOND verdict path reading `worktree_merged`
+            # and `worktree_ahead`. It was unreachable for any store record, and it
+            # held the live hazard: it paints `shipped` from a record written when
+            # the worktree last shipped, over a checkout that has since moved on --
+            # the exact bug 3.1.0 fixed, one `return None` -> `pass` away from
+            # being reachable again. Removing it is the point of the change.
             return None
-        return None
+        # A `stat`, not a probe: it costs no process, it is always current, and
+        # it is what keeps a deleted — or recreated — checkout truthful between
+        # two refresh passes. `inspect_linked_checkout` answers the same way for
+        # an absent directory, so this is the old verdict reached without git.
+        if not Path(str(working_dir)).expanduser().is_dir():
+            return "missing"
+        workspace_key = session.get("workspace_key") or session.get("repo")
+        observed = (
+            self._reader.fresh(state_home, workspace_key, working_dir)
+            if workspace_key
+            else None
+        )
+        # A MISS IS NOT AN OBSERVATION. Nothing is the truthful answer; the
+        # refresher fills it in on the next pass. There is no longer a tail below
+        # to fall through to -- which is exactly why it was removed.
+        if observed is None:
+            return None
+        if observed.state == "missing":
+            # The directory is back. `missing` is the one verdict a `stat` can
+            # settle on its own, and it just did — an observation from before the
+            # path returned is not evidence. The next pass re-probes it.
+            return None
+        # Inside the draw age the observation is drawn as it stands, `shipped`
+        # included: the user chose a stale icon over a blank column, and chose
+        # again on 2026-11-25 to widen how stale it may be. The reader is a
+        # `stat` and a parse, so there is no memoization here to go stale on top
+        # of it, and `cache_seconds` above is only a compatibility surface --
+        # the per-instance window whose absence from every cross-pane paint was
+        # this phase's original bug is consulted by nothing here.
+        return observed.state
 
 
 class FieldProvider:

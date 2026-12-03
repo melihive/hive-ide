@@ -16,6 +16,9 @@ import sys
 import time
 from pathlib import Path
 
+import os
+
+from .paths import pinned_socket_tmpdir
 from .state_compat import StateIO
 
 
@@ -34,6 +37,10 @@ class _PrepaintOverBudget(BaseException):
 
 class IdeNav:
     """One keypress: pick the neighbouring ide session and select its window."""
+    # Set only by `_pin_socket_dir`, for a foreground caller that has no pane
+    # env to inherit. `None` means inherit, which is correct everywhere else.
+    _tmux_env: dict[str, str] | None = None
+
 
     # A rapid n/p burst reuses a snapshot of the order so a live agent bumping its
     # session to the top mid-walk can't re-sort the list under you. The snapshot
@@ -47,8 +54,33 @@ class IdeNav:
 
     @staticmethod
     def _tmux(socket: str, args: list[str]) -> str:
-        r = subprocess.run(["tmux", "-L", socket, *args], capture_output=True, text=True)
+        r = subprocess.run(
+            ["tmux", "-L", socket, *args],
+            capture_output=True,
+            text=True,
+            env=IdeNav._tmux_env,
+        )
         return r.stdout.strip() if r.returncode == 0 else ""
+
+    @staticmethod
+    def _pin_socket_dir(state_home: str, key: str) -> None:
+        """See `IdeRelayout._pin_socket_dir` — same hazard, same fix.
+
+        `-L <name>` resolves under `TMUX_TMPDIR`, so a foreground caller with
+        nothing to inherit would address a different socket path than the pinned
+        frame and find no windows to move between.
+        """
+        pinned = pinned_socket_tmpdir(state_home, key)
+        # Assigned on EVERY call, `None` included. Leaving the previous value in
+        # place when this workspace pins nothing would carry workspace A's socket
+        # directory into a later in-process call for workspace B -- and with a
+        # shared socket NAME that is not a missed resize, it is resizing A's
+        # windows while believing it is B.
+        IdeNav._tmux_env = (
+            {**os.environ, "TMUX_TMPDIR": pinned}
+            if pinned and os.environ.get("TMUX_TMPDIR") != pinned
+            else None
+        )
 
     @staticmethod
     def _snapshot_path(skill_dir: Path, repo: str) -> Path:
@@ -101,6 +133,7 @@ class IdeNav:
             parser.add_argument("--tmux-socket", required=True)
             parser.add_argument("--direction", choices=("next", "prev"), required=True)
             parsed = parser.parse_args(raw)
+            IdeNav._pin_socket_dir(parsed.state_home, parsed.workspace_key)
             skill_dir, repo = Path(parsed.state_home), parsed.workspace_key
             socket, direction = parsed.tmux_socket, parsed.direction
             current_session_id = parsed.session_id
@@ -109,6 +142,14 @@ class IdeNav:
                 sys.stderr.write("usage: ide_nav.py <state_home> <workspace> <socket> next|prev\n")
                 return 2
             skill_dir, repo, socket, direction = Path(argv[1]), argv[2], argv[3], argv[4]
+            # Pin here TOO. `_tmux_env` is class state, and only the flag branch
+            # above used to set it, so in one process a flag call for workspace A
+            # left A's `TMUX_TMPDIR` on the class and this positional call for B
+            # then addressed A's server -- selecting A's windows under a shared
+            # socket name. This branch knows its own workspace, so it pins its
+            # own; `_pin_socket_dir` assigns on every call, `None` included, so
+            # an unpinned workspace clears the previous one instead of inheriting.
+            IdeNav._pin_socket_dir(str(skill_dir), repo)
             current_session_id = IdeNav._tmux(
                 socket, ["display-message", "-p", "#{@hive_ide_session_id}"]
             )

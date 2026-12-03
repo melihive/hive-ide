@@ -109,15 +109,46 @@ def rendered_destination(rendered: dict[str, Any]) -> tuple[str, str | None]:
     resume = rendered.get("resume") if isinstance(rendered, dict) else None
     strategy = resume.get("strategy") if isinstance(resume, dict) else None
     reference = resume.get("reference") if isinstance(resume, dict) else None
+    argv = rendered.get("launch_argv") if isinstance(rendered, dict) else None
     if not isinstance(reference, str) or not reference:
-        # Nothing was rendered to resume, whatever the driver can do.
+        # Nothing HIVE rendered to resume -- which is not the same as a fresh
+        # launch, and reading it as one was a real defect. A configured
+        # `command` of `["claude", "--resume", "incident-review"]` or
+        # `["claude", "--continue"]` under the default `resume_strategy: none`
+        # renders no reference at all, so this early return called it FRESH and
+        # the frame's retry then substituted a brand-new chat for the
+        # conversation the user asked to continue. The command's own selectors
+        # have to be read BEFORE this answer, not after it.
+        #
+        # Measured before the fix, with no reference rendered: `--continue`,
+        # `--resume incident-review` and `--resume <uuid>` all classified FRESH.
+        #
+        # The vocabulary is the holder path's, not a second copy: SELECTION_TOKENS
+        # covers `--resume` / `--session-id` (which name a conversation this code
+        # cannot resolve) and OVERRIDING_SELECTION_OPTIONS the ones that choose on
+        # their own terms. Either means the destination cannot be ESTABLISHED,
+        # which is exactly LAUNCH_UNKNOWN.
+        #
+        # A SELECTION TOKEN is the test, never the mere presence of a conversation
+        # id. `claude --name <id>` carries an id and provably starts a NEW
+        # conversation -- there the id is a LABEL -- so refusing it would block a
+        # legitimate fresh launch on a guess, which is what
+        # `test_a_session_whose_name_is_a_conversation_id_still_starts_fresh`
+        # pins. `holders._selects` draws the same line: the reference must appear
+        # AND a selection token must be present. Bare `claude` and bare `agy`
+        # carry neither and stay FRESH.
+        selectors = {str(part).partition("=")[0] for part in argv or []}
+        if selectors & (
+            ConversationHolders.SELECTION_TOKENS
+            | ConversationHolders.OVERRIDING_SELECTION_OPTIONS
+        ):
+            return (LAUNCH_UNKNOWN, None)
         return (LAUNCH_FRESH, None)
     if strategy == "workspace_continue":
         # It joins a conversation it cannot name. Bare `agy` (no reference) is a
         # known fresh launch and took the branch above; only the continuation is
         # unknowable, so the DRIVER is never classified, only the command.
         return (LAUNCH_UNKNOWN, None)
-    argv = rendered.get("launch_argv") if isinstance(rendered, dict) else None
     if any(
         str(part) in ConversationHolders.OVERRIDING_SELECTION_OPTIONS
         for part in argv or []

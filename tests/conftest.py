@@ -300,3 +300,63 @@ def _isolated_caller_identity():
             os.environ.pop(key, None)
         else:
             os.environ[key] = value
+
+
+@pytest.fixture
+def drivers_on_path(monkeypatch, tmp_path):
+    """Make the bundled driver executables resolve, whatever the host has installed.
+
+    A test about conversation CLAIMS must not also be a test about whether the
+    machine running it happens to have `codex` installed. `claude` and `codex` are
+    not installable on a GitHub runner, so two claim tests passed on a developer
+    laptop and failed on EVERY CI job from 2026-12-01 onward with
+
+        hive-ide: Driver 'codex' is unavailable: not on PATH.
+
+    The availability probe (`drivers.py:231`) exits before the collision logic
+    under test is ever reached, so the assertion that failed was never about the
+    behaviour the test is named for.
+
+    Scoped deliberately: only the bundled driver COMMAND NAMES are answered, and
+    every other lookup falls through to the real `shutil.which`, so tmux, git and
+    the platform skips keep their honest probe. Use this only where the test ends
+    before anything is executed - it makes a driver look present, not work.
+    """
+    from hive_ide.drivers import bundled_drivers
+
+    names = {driver.command[0] for driver in bundled_drivers().values()}
+    stand_in = tmp_path / "fake-bin"
+    stand_in.mkdir(exist_ok=True)
+    real_which = shutil.which
+
+    def which(command, *args, **kwargs):
+        if command in names:
+            return str(stand_in / Path(command).name)
+        return real_which(command, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "which", which)
+    return stand_in
+
+
+@pytest.fixture
+def short_tmp_path():
+    """A temp directory short enough to hold a real AF_UNIX socket path.
+
+    `sockaddr_un.sun_path` is 108 bytes on Linux and **104 on macOS**, and the
+    package budgets 100 for it (`config.SOCKET_PATH_BUDGET`). pytest's own
+    `tmp_path` is fine on Linux but on macOS expands to roughly 130 characters --
+
+        /private/var/folders/q2/<20 chars>/T/pytest-of-runner/pytest-0/<test name>0/
+
+    -- so two tests asserted behaviour the platform cannot reach: one bound a real
+    socket there (`OSError: AF_UNIX path too long`) and one asserted the durable
+    socket directory is adopted, which `durable_socket_tmpdir` CORRECTLY refuses
+    over the budget. Production was right in both; the fixture was wrong. Use this
+    wherever a test binds a socket or asserts a socket path is accepted, and
+    `tmp_path` everywhere else.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="hv", dir="/tmp"))
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)

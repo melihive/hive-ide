@@ -347,7 +347,6 @@ import re
 import uuid
 from contextlib import redirect_stdout
 
-import pytest
 
 from hive_ide import modal_io
 from hive_ide.popup import MIN_POPUP_ROWS, _content_rows
@@ -774,8 +773,11 @@ def test_the_popup_percentages_this_file_assumes_are_the_ones_frame_binds():
         encoding="utf-8"
     )
     flat = source.replace(" ", "").replace("\n", "")
-    assert ',96%,52%}' in flat, "the new-session popup no longer carries 96%/52%"
-    assert ',92%,42%}' in flat, "the new-session popup no longer carries 92%/42%"
+    # `,96,52}%` and not `,96%,52%}`: the percent belongs OUTSIDE the ternary,
+    # because tmux's strftime pass drops a `%` emerging from inside one on
+    # BSD/macOS, which sized every popup in CELLS there.
+    assert ',96,52}%' in flat, "the new-session popup no longer carries 96%/52%"
+    assert ',92,42}%' in flat, "the new-session popup no longer carries 92%/42%"
 
 
 def test_every_session_action_is_drawn_at_the_popup_a_phone_opens(tmp_path):

@@ -161,11 +161,18 @@ class TestWhatAFreshObservationDraws:
         back.mkdir()
         assert CheckoutProvider().value(state_home, _session(back, tmp_path)) is None
 
-    def test_a_record_with_no_working_dir_still_uses_its_own_metadata(
+    def test_a_record_with_no_working_dir_draws_nothing_at_all(
         self, state_home, workspace
     ):
-        """The legacy path is untouched: two sessions can share a directory and
-        still differ, so `busy`/`missing` keep coming from each record."""
+        """A record with no directory is one we could not READ, not a session with
+        no checkout -- `create_session` takes `working_dir` as a required keyword.
+
+        This test used to assert that such a record still drew `busy`/`missing`
+        from `worktree_merged`, which named the defect as the spec: that path paints
+        a verdict from record metadata with NOTHING observed about the checkout, and
+        it is the same paint 3.1.0 removed from the live path. Unknown routes to the
+        inert outcome, so the answer is nothing at all, whatever the metadata says.
+        """
         merged = {
             "id": "s2",
             "name": "TWO",
@@ -173,9 +180,9 @@ class TestWhatAFreshObservationDraws:
             "worktree_merged": True,
             "subagents": {"running": 2},
         }
-        assert CheckoutProvider().value(state_home, merged) == "busy"
+        assert CheckoutProvider().value(state_home, merged) is None
         merged["subagents"] = {"running": 0}
-        assert CheckoutProvider().value(state_home, merged) == "missing"
+        assert CheckoutProvider().value(state_home, merged) is None
 
 
 class TestTheRefresherIsTheOnlyProber:

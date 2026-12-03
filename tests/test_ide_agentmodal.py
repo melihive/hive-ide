@@ -91,15 +91,6 @@ def test_switch_returns_failure_detail(monkeypatch, tmp_path):
     )
 
 
-def test_agent_modal_reuses_new_modal_driver_list():
-    assert [item[0] for item in IdeNewModal.TYPES] == [
-        "claude",
-        "codex",
-        "antigravity",
-        "term",
-    ]
-
-
 def test_fourth_driver_can_be_selected_by_digit(monkeypatch, tmp_path):
     workspace, record = _write(tmp_path, driver="codex")
     selected = {}

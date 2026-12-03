@@ -760,7 +760,7 @@ def test_a_server_that_recovers_before_the_kill_is_spared():
 # -- opening a frame must never kill anything -----------------------------------
 
 
-def test_opening_a_frame_sweeps_socket_FILES_and_signals_nothing(tmp_path, monkeypatch):
+def test_opening_a_frame_sweeps_socket_FILES_and_signals_nothing(short_tmp_path, monkeypatch):
     """The whole point of the correction.
 
     An earlier version reaped keep-alive shells from inside `open`. That turned
@@ -784,7 +784,7 @@ def test_opening_a_frame_sweeps_socket_FILES_and_signals_nothing(tmp_path, monke
     monkeypatch.setattr(OrphanSweeper, "_ps", staticmethod(lambda: list(rows)))
     monkeypatch.setattr(OrphanSweeper, "server_answers", staticmethod(lambda name: False))
 
-    socket_dir = tmp_path / "tmux-test"
+    socket_dir = short_tmp_path / "tmux-test"
     socket_dir.mkdir()
     # A REAL AF_UNIX socket file with nothing listening — a regular file is not
     # something the reaper can judge, so touching one would make the second

@@ -244,7 +244,8 @@ def test_the_popup_opens_at_the_size_the_client_can_show(tmp_path):
         frame.bind_keys()
         keys = frame.tmux(["list-keys"]).stdout
         popup = next(
-            (line for line in keys.splitlines() if "display-popup" in line and "96%" in line),
+            (line for line in keys.splitlines()
+             if "display-popup" in line and ",96,52}%" in line),
             "",
         )
         assert popup, "no popup binding carries a mobile width any more"
@@ -254,8 +255,12 @@ def test_the_popup_opens_at_the_size_the_client_can_show(tmp_path):
             (PHONE, "96%", "92%"), (DESKTOP, "52%", "42%")
         ):
             _ladder(frame, store, window, width, height)
-            fmt_w = "#{?" + IdeLayout.tmux_mobile_flag_format() + ",96%,52%}"
-            fmt_h = "#{?" + IdeLayout.tmux_mobile_flag_format() + ",92%,42%}"
+            # The `%` OUTSIDE the ternary, exactly as the binding builds it.
+            # Inside, tmux's strftime pass drops it on BSD/macOS and keeps it on
+            # glibc, so the old shape asserted a string macOS never produces -- a
+            # test failure that was really a production bug in the popup size.
+            fmt_w = "#{?" + IdeLayout.tmux_mobile_flag_format() + ",96,52}%"
+            fmt_h = "#{?" + IdeLayout.tmux_mobile_flag_format() + ",92,42}%"
             got_w = frame.tmux(["display-message", "-p", "-t", window, fmt_w]).stdout.strip()
             got_h = frame.tmux(["display-message", "-p", "-t", window, fmt_h]).stdout.strip()
             assert (got_w, got_h) == (expected_w, expected_h), (
@@ -506,7 +511,8 @@ def test_the_popup_is_mobile_when_either_the_frame_or_the_client_says_so(tmp_pat
     socket = f"hive-ide-test-{uuid.uuid4().hex[:8]}"
     _bare_tmux(socket, *PHONE)
     try:
-        fmt = "#{?" + IdeLayout.tmux_popup_mobile_format() + ",96%,52%}"
+        # `%` outside the ternary — see the note above; macOS eats it inside.
+        fmt = "#{?" + IdeLayout.tmux_popup_mobile_format() + ",96,52}%"
 
         def chosen() -> str:
             return _ask(socket, fmt)

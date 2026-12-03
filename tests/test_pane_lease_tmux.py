@@ -353,7 +353,7 @@ def test_plan_clear_reaps_dead_lease_before_mutation(pane, monkeypatch, capsys):
         == "off"
     )
     wait_for(lambda: "No plan linked" in content(frame, pane_id))
-    recovered_pid = frame._pane_pid(pane_id)
+    recovered_pid = frame.pane_pid(pane_id)
     record = frame.store.find_session(record["id"])
     assert SessionRepair(frame.store, frame).repair(record)["ok"]
     assert (
@@ -371,7 +371,7 @@ def test_plan_clear_reaps_dead_lease_before_mutation(pane, monkeypatch, capsys):
         == 2
     )
     assert json.loads(capsys.readouterr().out)["error"] == "lease_not_found"
-    assert frame._pane_pid(pane_id) == recovered_pid
+    assert frame.pane_pid(pane_id) == recovered_pid
     assert process_alive(recovered_pid)
 
 
@@ -705,11 +705,11 @@ def test_unsupported_pinned_interpreter_preserves_default(pane, tmp_path):
     frame, record, manager, base = pane
     record["source"]["interpreter"] = "/bin/false"
     pane_id = frame.role_panes(record["id"])["plan"]
-    before = frame._pane_pid(pane_id)
+    before = frame.pane_pid(pane_id)
     with pytest.raises(LeaseError) as error:
         manager.acquire(record, role="plan", title="Unsupported", argv=["sleep", "60"])
     assert error.value.payload["error"] == "capability_unavailable"
-    assert frame._pane_pid(pane_id) == before
+    assert frame.pane_pid(pane_id) == before
     assert manager.leases.read(record["id"]) is None
 
 

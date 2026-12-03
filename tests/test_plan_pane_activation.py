@@ -28,7 +28,7 @@ def viewer(monkeypatch, argv, *, editor="micro", pid=4242):
     """A Frame whose plan pane is running `argv`, with no tmux and no store."""
     frame = object.__new__(Frame)
     monkeypatch.setattr(Frame, "_editor_argv", lambda self: [editor])
-    monkeypatch.setattr(Frame, "_pane_pid", lambda self, pane: pid)
+    monkeypatch.setattr(Frame, "pane_pid", lambda self, pane: pid)
     monkeypatch.setattr(Frame, "_process_tree", staticmethod(lambda p: [p]))
     monkeypatch.setattr(
         Frame, "_process_command_name",
@@ -79,7 +79,7 @@ def test_an_unreadable_cmdline_is_not_stale(monkeypatch):
 
 def test_an_unresolvable_pane_pid_is_not_stale(monkeypatch):
     frame = viewer(monkeypatch, BEFORE_1_0_111)
-    monkeypatch.setattr(Frame, "_pane_pid", lambda self, pane: None)
+    monkeypatch.setattr(Frame, "pane_pid", lambda self, pane: None)
     assert frame._plan_viewer_is_stale("%1") is False
 
 

@@ -4,6 +4,72 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+### Removed
+
+- **BREAKING: four published surfaces are gone.** Each had no caller and no way
+  to acquire one, and each was kept through 3.x only because removing it forces a
+  major:
+
+  - `hive_ide.adapters` (`DefaultCommandSurface`, `DefaultPlanAdapter`,
+    `DefaultWorkspaceAdapter`) — documented in CONTRIBUTING as the host
+    extension point, but there was no loader and no entry-point group, so no
+    host could actually supply one. The CONTRIBUTING reference goes with it;
+    plugin entry points remain the real extension surface.
+  - `hive_ide.activity` (`IdeActivity`) — the activity records a frame reads are
+    written by `hook.py`, which never used this module.
+  - the `record-error` command — its write half had no caller. `clear-error`,
+    which reads, is unaffected and stays.
+  - the `theme.agents.<id>.icon` config shim, which fed driver icons before
+    `sidebar.icons.drivers`. `theme` itself is still read; only the shim is gone.
+
+  Nothing in the frame, sidebar, nav or repair paths referenced any of them, so
+  an installation that did not import them directly sees no behaviour change.
+
+### Fixed
+
+- **A popup was sized in cells instead of percent on macOS** — a production bug
+  invisible from Linux. tmux runs format output through `strftime`, and the two
+  C libraries disagree about a `%` emerging from inside a `#{?...}` ternary:
+  glibc keeps it, BSD eats it. Measured on both platforms with identical
+  commands on tmux 3.8, `#{?x,96%,52%}` yields `52%` on Linux and `52` on macOS.
+  The `display-popup -w/-h` bindings were built in exactly that shape, so every
+  popup on a Mac got a cell count — a 52-column box on a wide screen, and a
+  "96%" mobile popup 96 columns wide. The ternary is now purely numeric with the
+  literal `%` appended outside it, which measures identically on both.
+- **A failed resume no longer starts a second conversation.** A resume that
+  failed used to fall through to a fresh launch, silently abandoning the
+  conversation the command named. The fallback is now gated on the launch kind,
+  so only a launch that was already fresh can start one.
+- **A claim probe that could not look everywhere answers UNKNOWN, never GONE.**
+  Absence, an error and a confirmed negative are three states; only a confirmed
+  negative may release a conversation's claim. A conversation claimed in two
+  workspaces is now reported rather than resolved in favour of one, and only a
+  driver that can answer for a session's own store may delete its claim.
+- **A one-shot prompt is spent by the launch, not by tmux accepting the keys.**
+  tmux accepting a `send-keys` says nothing about the driver having received the
+  prompt, so a prompt could be marked spent and then lost.
+- **A launch collision guard is told every conversation a command names**, not
+  just the first, so a command naming several no longer slips past it.
+
+### Changed
+
+- **The mutation harness is one runner with mutants as data** (`tools/mutate.py`
+  plus `tools/mutants/*.json`) instead of thirteen near-copies, and it moved out
+  of `temp/scripts` along with the frame instruments, which no longer report a
+  clean result they did not measure.
+- **A repaint ceiling scales with runner load.** The window-switch repaint test
+  bounded itself with a fixed five seconds, which on a contended CI runner
+  measures the runner rather than the wake hook; it now uses the shared
+  `tmux_wait_budget`, which stays at five seconds on an idle machine. Its
+  assertions are unchanged.
+- **Dead code removed** across the frame and sidebar: duplicate pane-pid
+  readers collapsed onto one public reader, and an unreachable checkout-provider
+  tail that could not be reached since 3.1.0.
+- **A tmux socket directory is part of the address.** `-L <name>` resolves under
+  `TMUX_TMPDIR`, so the frame, nav and relayout paths now pass the pinned
+  directory explicitly rather than inheriting whatever the caller had — a wrong
+  directory silently addresses a second, empty server.
+
 ## [3.1.0] - 2026-11-25
 
 ### Changed

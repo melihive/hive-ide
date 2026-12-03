@@ -8,6 +8,8 @@ opposite (agent pinned at its minimum, plan absorbing every spare column), which
 from __future__ import annotations
 
 import json
+import os
+from unittest import mock
 import subprocess
 import sys
 import time
@@ -706,3 +708,221 @@ def test_every_zoom_the_ladder_issues_is_one_guarded_command(monkeypatch):
         assert args[-1].endswith(target), (
             f"guard asks about {target} but resizes {args[-1]!r}"
         )
+
+
+def test_a_foreground_relayout_addresses_the_frames_own_socket_directory(
+    tmp_path, monkeypatch
+):
+    """`-L <name>` resolves under `TMUX_TMPDIR`, so the directory is part of the
+    address, not a detail.
+
+    `Frame.tmux` passes it on every call and says why in a comment. `IdeRelayout`
+    and `IdeNav` had their own wrappers that never did, which was harmless while
+    both only ever ran from a tmux keybinding — a pane exports `TMUX_TMPDIR`, so
+    they inherited it. But the Hive skill exposes `relayout` as a COMMAND, and from
+    an ordinary shell there is nothing to inherit: tmux then resolves the same
+    socket name to a different path and quietly starts a second, EMPTY server
+    rather than resizing the real one. Nothing errors; the layout just never moves.
+
+    Checked against the real machine before fixing: 8 of its 15 workspaces pin a
+    socket directory, so this is reachable rather than theoretical.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.paths import workspace_hash
+    from hive_ide.relayout import IdeRelayout
+
+    state = tmp_path / "state"
+    key = str(tmp_path / "repo")
+    snapshot = state / "workspaces" / workspace_hash(key) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text(
+        json.dumps({"tmux": {"socket": "hive-ide-next", "socket_tmpdir": "/pinned/dir"}}),
+        encoding="utf-8",
+    )
+
+    for owner in (IdeRelayout, IdeNav):
+        monkeypatch.setattr(owner, "_tmux_env", None, raising=False)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TMUX_TMPDIR", None)
+            owner._pin_socket_dir(str(state), key)
+        assert owner._tmux_env is not None, (
+            f"{owner.__name__} would inherit this shell's environment and resolve "
+            "the socket name under the wrong directory"
+        )
+        assert owner._tmux_env["TMUX_TMPDIR"] == "/pinned/dir"
+
+    # An UNPINNED frame must keep inheriting -- and crucially must CLEAR whatever
+    # the previous workspace left behind. Deliberately NOT reset first: resetting
+    # here is what hid the carryover, since the assertion then passed whether or
+    # not the production line cleared anything.
+    unpinned = str(tmp_path / "other")
+    for owner in (IdeRelayout, IdeNav):
+        assert owner._tmux_env is not None, "fixture: A's pin should still be set"
+        owner._pin_socket_dir(str(state), unpinned)
+        assert owner._tmux_env is None, (
+            f"{owner.__name__} carried the previous workspace's socket directory "
+            "into this one; with a shared socket name it would drive the wrong "
+            "server's windows"
+        )
+
+
+def test_the_resolved_socket_directory_actually_reaches_tmux(tmp_path, monkeypatch):
+    """Resolving the directory and not PASSING it is the original bug exactly.
+
+    The sibling test above pins that `_pin_socket_dir` works out the right
+    directory. That is worth nothing on its own: the defect being fixed was a
+    wrapper that ran tmux with the ambient environment. So this asserts the last
+    hop — that the environment the wrapper resolved is handed to the child.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.relayout import IdeRelayout
+
+    for owner in (IdeRelayout, IdeNav):
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            owner, "_tmux_env", {"TMUX_TMPDIR": "/pinned/dir"}, raising=False
+        )
+        monkeypatch.setattr(
+            sys.modules[owner.__module__].subprocess, "run", fake_run
+        )
+        owner._tmux("hive-ide-next", ["list-windows"])
+        assert (seen.get("env") or {}).get("TMUX_TMPDIR") == "/pinned/dir", (
+            f"{owner.__name__}._tmux ran tmux with the ambient environment, so the "
+            "socket name resolves under the wrong directory and finds a different "
+            f"server; it passed env={seen.get('env')!r}"
+        )
+
+
+def test_a_noncanonical_workspace_key_still_finds_the_pinned_directory(
+    tmp_path, monkeypatch
+):
+    """`StateStore` RESOLVES a workspace key before hashing it; so must this.
+
+    `hive-ide --workspace-key .` is a legal invocation, and a relative or
+    unresolved key hashed raw lands on a different directory than the one the
+    store wrote. The failure is the quiet kind: the command reads the correct
+    workspace state and then addresses tmux's DEFAULT socket directory, so it
+    talks to a different server than the frame it just read about.
+    """
+    from hive_ide.paths import pinned_socket_tmpdir, workspace_hash
+
+    state = tmp_path / "state"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    canonical = str(repo.resolve())
+    snapshot = state / "workspaces" / workspace_hash(canonical) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text(
+        json.dumps({"tmux": {"socket_tmpdir": "/pinned/dir"}}), encoding="utf-8"
+    )
+
+    monkeypatch.chdir(repo)
+    for key in (".", str(repo), canonical, str(repo) + "/"):
+        assert pinned_socket_tmpdir(str(state), key) == "/pinned/dir", (
+            f"the key {key!r} missed the snapshot the store wrote; relayout would "
+            "read this workspace and then drive a different tmux server"
+        )
+
+
+def test_a_second_workspace_never_inherits_the_first_workspaces_socket_directory():
+    """The pin is per-invocation, not per-process.
+
+    `_tmux_env` is CLASS state, and only the `--state-home` branch of either
+    entry point pins it. So a flag call for workspace A left A's `TMUX_TMPDIR`
+    on the class, and the next call for workspace B inherited it -- under a
+    shared socket name that means nav selects A's windows and relayout resizes
+    them, with no error anywhere, because the directory is part of a tmux
+    address rather than a setting.
+
+    The two entries fix it at different levels because they know different
+    things. nav's positional branch carries its own workspace key, so it pins
+    its own. relayout's positional form carries no key at all, so it cannot
+    establish a directory and must fall back to the ambient environment --
+    unknown routing to the inert answer, never to another workspace's pin.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.relayout import IdeRelayout
+
+    stale = {"TMUX_TMPDIR": "/tmp/workspace-A-socket-dir"}
+    IdeNav._tmux_env = dict(stale)
+    IdeRelayout._tmux_env = dict(stale)
+    pinned: list[tuple[str, str]] = []
+    real_pin, real_tmux = IdeNav._pin_socket_dir, IdeNav._tmux
+    try:
+        # nav: the assertion has to go through `main`, because the FIX is the call
+        # site in its positional branch -- asserting on `_pin_socket_dir` directly
+        # would pass with the call site deleted, which is a test that observes
+        # nothing. `_tmux` returns empty so `main` takes its no-session exit.
+        IdeNav._pin_socket_dir = staticmethod(
+            lambda state_home, key: pinned.append((state_home, key))
+        )
+        IdeNav._tmux = staticmethod(lambda *_a, **_kw: "")
+        IdeNav.main(["nav", "/state-home", "/workspace/B", "sock", "next"])
+        assert pinned == [("/state-home", "/workspace/B")], (
+            f"the positional branch pinned {pinned!r}: it must pin its OWN "
+            "workspace, or it addresses whichever one pinned last"
+        )
+
+        # relayout: a positional entry establishes nothing, so it inherits nothing.
+        IdeRelayout.main(["relayout"])
+        assert IdeRelayout._tmux_env is None
+    finally:
+        IdeNav._pin_socket_dir, IdeNav._tmux = real_pin, real_tmux
+        IdeNav._tmux_env = None
+        IdeRelayout._tmux_env = None
+
+
+def test_a_snapshot_naming_another_workspace_does_not_pin_this_one(tmp_path):
+    """A copied state directory must not redirect this workspace's tmux calls.
+
+    The snapshot lives at `workspaces/<hash(key)>/config.json`, so the directory
+    NAME is derived from the key -- but a state tree copied between machines or
+    restored from a backup keeps that name while the document inside still names
+    the workspace it was written for. `StateStore._validate` refuses such a
+    document outright; this leaf read accepted it and returned the other
+    workspace's socket directory, which points a resize hook at a different tmux
+    server that merely shares a socket name.
+
+    Absent is a third state, covered by the test above: a snapshot written before
+    `workspace_key` existed carries no identity, and refusing it would silently
+    unpin a workspace that is fine.
+    """
+    import json as _json
+
+    from hive_ide.paths import pinned_socket_tmpdir, workspace_hash, workspace_key
+
+    state = tmp_path / "state"
+    mine = tmp_path / "mine"
+    theirs = tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    snapshot = state / "workspaces" / workspace_hash(workspace_key(str(mine))) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+
+    # Sitting at MY hashed path, but claiming to be THEIRS.
+    snapshot.write_text(
+        _json.dumps({
+            "workspace_key": workspace_key(str(theirs)),
+            "tmux": {"socket_tmpdir": "/their/socket/dir"},
+        }),
+        encoding="utf-8",
+    )
+    assert pinned_socket_tmpdir(str(state), str(mine)) == "", (
+        "a snapshot claiming another workspace was accepted: this would drive "
+        "that workspace's tmux server under a shared socket name"
+    )
+
+    # The same document, correctly owned, is still used.
+    snapshot.write_text(
+        _json.dumps({
+            "workspace_key": workspace_key(str(mine)),
+            "tmux": {"socket_tmpdir": "/my/socket/dir"},
+        }),
+        encoding="utf-8",
+    )
+    assert pinned_socket_tmpdir(str(state), str(mine)) == "/my/socket/dir"

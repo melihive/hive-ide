@@ -36,12 +36,17 @@ import sys
 import time
 
 from .layout import IdeLayout
+from .paths import pinned_socket_tmpdir
 from .store import StateStore
 
 
 
 class IdeRelayout:
     """Snap the sidebar/plan columns back to fixed widths across every ide window."""
+    # Set only by `_pin_socket_dir`, for a foreground caller that has no pane
+    # env to inherit. `None` means inherit, which is correct everywhere else.
+    _tmux_env: dict[str, str] | None = None
+
 
     TMUX_TIMEOUT_SECONDS = 0.75
 
@@ -85,10 +90,36 @@ class IdeRelayout:
                 capture_output=True,
                 text=True,
                 timeout=IdeRelayout.TMUX_TIMEOUT_SECONDS,
+                env=IdeRelayout._tmux_env,
             )
         except (OSError, subprocess.TimeoutExpired):
             return ""
         return r.stdout.strip() if r.returncode == 0 else ""
+
+    @staticmethod
+    def _pin_socket_dir(state_home: str, key: str) -> None:
+        """Address the frame's OWN socket directory for the rest of this process.
+
+        Only the foreground entry point calls this. A tmux keybinding already
+        inherits `TMUX_TMPDIR` from its pane, but `hive-ide relayout` from an
+        ordinary shell inherits nothing — and `-L <name>` under the wrong directory
+        is a different socket path, so it would quietly build a second, empty
+        server instead of resizing the real one.
+
+        `None` leaves the child inheriting this process's environment, which is the
+        right behaviour for an unpinned frame and for the keybinding path.
+        """
+        pinned = pinned_socket_tmpdir(state_home, key)
+        # Assigned on EVERY call, `None` included. Leaving the previous value in
+        # place when this workspace pins nothing would carry workspace A's socket
+        # directory into a later in-process call for workspace B -- and with a
+        # shared socket NAME that is not a missed resize, it is resizing A's
+        # windows while believing it is B.
+        IdeRelayout._tmux_env = (
+            {**os.environ, "TMUX_TMPDIR": pinned}
+            if pinned and os.environ.get("TMUX_TMPDIR") != pinned
+            else None
+        )
 
     @staticmethod
     def _zoomed(socket: str, win: str) -> bool:
@@ -155,19 +186,6 @@ class IdeRelayout:
             for role, _, pane_id in [line.partition("\t")]
             if role and pane_id
         }
-
-    @staticmethod
-    def _pane_indices(socket: str, win: str) -> dict[int, str]:
-        rows = IdeRelayout._tmux(
-            socket,
-            ["list-panes", "-t", win, "-F", "#{pane_index}\t#{pane_id}"],
-        )
-        out: dict[int, str] = {}
-        for line in rows.splitlines():
-            index, _, pane_id = line.partition("\t")
-            if index.isdigit() and pane_id:
-                out[int(index)] = pane_id
-        return out
 
     @staticmethod
     def _pane_rows(socket: str, win: str) -> list[tuple[int, str, str]]:
@@ -568,6 +586,7 @@ class IdeRelayout:
             parser.add_argument("--client-height")
             parser.add_argument("--window-id")
             parsed = parser.parse_args(argv[1:])
+            IdeRelayout._pin_socket_dir(parsed.state_home, parsed.workspace_key)
             store = StateStore(parsed.state_home, parsed.workspace_key)
             relayout_argv = [
                 argv[0],
@@ -605,6 +624,16 @@ class IdeRelayout:
                     except OSError:
                         pass  # preserve the debounce helper's fail-open contract
                 return IdeRelayout.main(relayout_argv, debounced=True)
+        if not debounced:
+            # A positional entry carries no workspace key, so it cannot establish
+            # a socket directory -- and must not reuse one. Only the flag branch
+            # above pins, and `_tmux_env` is class state, so a flag call for
+            # workspace A used to leave A's `TMUX_TMPDIR` on the class and a
+            # later positional call resized A's windows. Unknown routes to the
+            # ambient environment, never to another workspace's pin. The flag
+            # branch re-enters with `debounced=True` AFTER pinning, which is the
+            # one case that legitimately keeps it.
+            IdeRelayout._tmux_env = None
         if len(argv) < 4:
             return 0
         sock = argv[1]

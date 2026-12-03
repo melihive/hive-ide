@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 from hive_ide.drivers import bundled_drivers
 from hive_ide.newmodal import IdeNewModal

@@ -20,6 +20,8 @@ from hive_ide.frame import Frame
 from hive_ide.layout import IdeLayout
 from hive_ide.store import StateStore
 
+from conftest import tmux_wait_budget
+
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is unavailable")
 
@@ -1036,7 +1038,19 @@ def test_switching_windows_shows_the_right_order_and_never_blanks_the_pane(
         store.write("sessions", second["id"], record)
         assert [s["name"] for s in store.list("sessions")][0] == "BRAVO"
 
-        PAINT_CEILING_S = 5.0
+        # Through the shared budget, NOT a bare 5.0. This ceiling bounds how long
+        # the repaint may take, and on a contended CI runner a fixed five seconds
+        # measures the RUNNER, not the wake hook: macOS 3.13 failed here on
+        # 2026-12-03 while macOS 3.10 passed the identical test in the same run,
+        # and a re-run of the same commit went green. `tmux_wait_budget` scales by
+        # run-queue pressure per CPU and is what the other real-tmux tests use.
+        #
+        # This does NOT weaken the test. Both assertions below are unchanged: the
+        # pane must never go blank (and a longer window takes MORE samples, so
+        # that arm gets stricter), and the order must flip at all. What stops
+        # being asserted is a claim about machine speed -- which this test's own
+        # docstring already says it does not make.
+        PAINT_CEILING_S = tmux_wait_budget(base=5.0)
         frame.tmux(["select-window", "-t", win_second])
         started = time.monotonic()
         fresh_at_ms = None
@@ -1073,7 +1087,7 @@ def test_switching_windows_shows_the_right_order_and_never_blanks_the_pane(
             "rather than painted over, which is the regression this test exists for"
         )
         assert fresh_at_ms is not None, (
-            f"the pre-switch order was still on screen {PAINT_CEILING_S}s after the "
+            f"the pre-switch order was still on screen {PAINT_CEILING_S:.1f}s after the "
             "switch, with the keep-alive frozen: the wake hook did not repaint the "
             "sidebar, so the window shows the order from the last time it was displayed"
         )
@@ -1097,7 +1111,8 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
     tmp_path, monkeypatch
 ):
     """The launchd case, on a real server: the client (and so the server it
-    starts) has only `/usr/bin:/bin`, and the driver lives in `~/.local/bin`.
+    starts) has only the bare system path plus tmux's own directory, and the
+    driver lives in `~/.local/bin`, which is NOT on it.
     tmux gives the pane the CLIENT's PATH, so only a PATH set inside the pane
     command reaches the driver — through `build` and through `respawn_agent`."""
     home = tmp_path / "home"
@@ -1108,7 +1123,18 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
     stub.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(marker))}\n', encoding="utf-8")
     stub.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # "Minimal" has to mean minimal-but-tmux-reachable, not a literal
+    # `/usr/bin:/bin`. That literal bakes in Debian's layout: apt puts tmux in
+    # /usr/bin, but Homebrew puts it in /opt/homebrew/bin (or /usr/local/bin), so
+    # on macOS the test stripped away tmux ITSELF and died with
+    # `FileNotFoundError: 'tmux'` before reaching anything it meant to check.
+    # The scenario is a launchd client that can find tmux and CANNOT find the
+    # driver, so tmux's own directory belongs on the path and `~/.local/bin`
+    # still does not.
+    minimal_path = os.pathsep.join(
+        dict.fromkeys([str(Path(shutil.which("tmux")).parent), "/usr/bin", "/bin"])
+    )
+    monkeypatch.setenv("PATH", minimal_path)
     monkeypatch.setenv("SHELL", "/bin/sh")
     for var in ("PIPX_BIN_DIR", "PNPM_HOME", "NPM_CONFIG_PREFIX", "TMUX", "TMUX_PANE"):
         monkeypatch.delenv(var, raising=False)
@@ -1139,7 +1165,9 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
 
     try:
         target = frame.build(record)
-        assert frame.tmux(["show-environment", "-g", "PATH"]).stdout.strip() == "PATH=/usr/bin:/bin"
+        assert frame.tmux(["show-environment", "-g", "PATH"]).stdout.strip() == (
+            f"PATH={minimal_path}"
+        )
         assert launched() == ["built"]
 
         record["driver"]["launch_argv"] = ["hive-ide-stub-driver", "respawned"]
