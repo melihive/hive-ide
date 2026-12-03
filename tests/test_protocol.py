@@ -4994,7 +4994,12 @@ def test_a_failed_resume_keeps_its_conversation_instead_of_starting_another(
     # the PHRASE, not the bare id, so it cannot pass on an id that merely appears
     # somewhere else in the text. It says what was observed and does NOT claim the
     # conversation went untouched — the user may have resumed, talked, then crashed.
-    assert "still points at conversation-1" in str(failure.value)
+    #
+    # The phrase is what Hive ATTEMPTED, not where the session points NOW: the
+    # reference was resolved before the agent ran, so a concurrent
+    # `attach-conversation` can move it while the agent is alive, and a
+    # present-tense claim about it would be unobserved.
+    assert "was resuming conversation-1" in str(failure.value)
     assert "untouched" not in str(failure.value)
     # And it must not echo the command: a configured driver can carry a credential
     # in its arguments, and this message goes to stderr.
@@ -5065,7 +5070,7 @@ def test_a_carried_conversation_is_kept_even_though_it_was_never_promised(
         frame.current_chat(record)
 
     message = str(failure.value)
-    assert "still points at" in message
+    assert "was resuming" in message
     assert "carried-conversation" not in message, (
         "the message named an id taken from the COMMAND. That scan matches any "
         "UUID-shaped argument, so a configured wrapper carrying `--token=<uuid>` "
@@ -5125,7 +5130,7 @@ def test_a_conversation_the_command_merely_names_is_not_betrayed(tmp_path, monke
         frame.current_chat(record)
 
     message = str(failure.value)
-    assert "still points at" in message
+    assert "was resuming" in message
     assert "named-only" not in message, "an id read off the command was quoted back"
     launches = [call for call in calls if call[0] != "ps"]
     assert launches == [["claude", "--resume", "named-only"]], (
@@ -6999,6 +7004,69 @@ def test_a_stale_pane_id_with_no_server_evidence_is_still_unknown(
 
     assert frame.caller_server() is None
     assert frame.pane_is_caller("%16") is None
+
+
+def test_a_fresh_launch_that_took_a_conversation_is_not_replaced(tmp_path, monkeypatch):
+    """The gate's inputs go stale while the agent is alive.
+
+    A genuinely FRESH launch acquires a conversation as soon as its first turn
+    lands -- the hook writes the id onto the record. So the honest pre-run
+    verdict ("nothing here to lose") is the wrong verdict by the time the process
+    exits: the user may have talked for an hour before the crash. Retrying then
+    opens a SECOND chat under the same session name, which is the same loss as
+    replacing a resumed conversation, just later.
+
+    The hook writes DURING the run here, which is the only ordering that
+    reproduces it -- a reference present before the launch would classify the
+    launch itself differently and never reach the retry.
+    """
+    from hive_ide.frame import LAUNCH_FRESH, LaunchTarget
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="CHAT",
+        working_dir=workspace,
+        source=_source(),
+        driver=bundled_drivers()["claude"].resolve(
+            name="CHAT", working_dir=str(workspace), conversation_reference=None,
+        ),
+    )
+    frame = Frame(store)
+    monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+    monkeypatch.setattr(
+        frame, "prepare_agent_launch",
+        lambda _record, **_kw: LaunchTarget(
+            LAUNCH_FRESH, "claude", None, None, ("claude",), (),
+        ),
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv == ["claude"] and len(calls) == 1:
+            # The agent ran, the hook saved the conversation it started, and THEN
+            # the process failed.
+            live = store.read("sessions", record["id"])
+            live["driver"]["resume"]["reference"] = "acquired-mid-run"
+            store.write("sessions", record["id"], live)
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
+
+    with pytest.raises(HiveIdeError) as failure:
+        frame.current_chat(record)
+
+    message = str(failure.value)
+    assert "acquired-mid-run" in message, message
+    assert "did not start a second conversation" in message, message
+    launches = [call for call in calls if call and call[0] == "claude"]
+    assert len(launches) == 1, (
+        f"the retry ran anyway ({launches!r}): a second chat now exists under the "
+        "same session name and the conversation the user talked to is orphaned"
+    )
 
 
 def test_an_explicit_resume_that_fails_does_not_start_a_fresh_chat(tmp_path, monkeypatch):

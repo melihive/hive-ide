@@ -75,6 +75,25 @@ def pinned_socket_tmpdir(state_home: str | Path, key: str) -> str:
         return ""
     if not isinstance(saved, dict):
         return ""
+    # The snapshot has to PROVE it is this workspace's. The path is derived from
+    # the key's hash, but the document's own `workspace_key` is the identity, and
+    # a copied or restored state directory (between machines, out of a backup)
+    # puts B's snapshot at A's hashed path. `StateStore._validate` refuses
+    # exactly that document; this leaf read used to accept it and hand back B's
+    # socket directory for A, pointing a resize hook at another server that
+    # happens to share a socket NAME. Unknown routes to the inert answer, which
+    # here is the empty string -- tmux's own default, what an unpinned frame did.
+    #
+    # PRESENT-and-different is the refusal; ABSENT is not. Three states, and the
+    # middle one matters: the current store always writes `workspace_key`, so a
+    # copied snapshot carries B's key and is caught -- while a snapshot written
+    # before the field existed carries none, and refusing THAT would silently
+    # unpin a workspace that is perfectly fine, re-introducing the bug the pin
+    # fixed. The hashed directory name is not independent evidence either, since
+    # a copy preserves it; the document's own key is the only identity here.
+    claimed = saved.get("workspace_key")
+    if isinstance(claimed, str) and claimed and claimed != workspace_key(key):
+        return ""
     tmux = saved.get("tmux")
     pinned = tmux.get("socket_tmpdir") if isinstance(tmux, dict) else None
     return str(pinned) if isinstance(pinned, str) and pinned else ""

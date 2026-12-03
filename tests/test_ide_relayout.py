@@ -875,3 +875,54 @@ def test_a_second_workspace_never_inherits_the_first_workspaces_socket_directory
         IdeNav._pin_socket_dir, IdeNav._tmux = real_pin, real_tmux
         IdeNav._tmux_env = None
         IdeRelayout._tmux_env = None
+
+
+def test_a_snapshot_naming_another_workspace_does_not_pin_this_one(tmp_path):
+    """A copied state directory must not redirect this workspace's tmux calls.
+
+    The snapshot lives at `workspaces/<hash(key)>/config.json`, so the directory
+    NAME is derived from the key -- but a state tree copied between machines or
+    restored from a backup keeps that name while the document inside still names
+    the workspace it was written for. `StateStore._validate` refuses such a
+    document outright; this leaf read accepted it and returned the other
+    workspace's socket directory, which points a resize hook at a different tmux
+    server that merely shares a socket name.
+
+    Absent is a third state, covered by the test above: a snapshot written before
+    `workspace_key` existed carries no identity, and refusing it would silently
+    unpin a workspace that is fine.
+    """
+    import json as _json
+
+    from hive_ide.paths import pinned_socket_tmpdir, workspace_hash, workspace_key
+
+    state = tmp_path / "state"
+    mine = tmp_path / "mine"
+    theirs = tmp_path / "theirs"
+    mine.mkdir()
+    theirs.mkdir()
+    snapshot = state / "workspaces" / workspace_hash(workspace_key(str(mine))) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+
+    # Sitting at MY hashed path, but claiming to be THEIRS.
+    snapshot.write_text(
+        _json.dumps({
+            "workspace_key": workspace_key(str(theirs)),
+            "tmux": {"socket_tmpdir": "/their/socket/dir"},
+        }),
+        encoding="utf-8",
+    )
+    assert pinned_socket_tmpdir(str(state), str(mine)) == "", (
+        "a snapshot claiming another workspace was accepted: this would drive "
+        "that workspace's tmux server under a shared socket name"
+    )
+
+    # The same document, correctly owned, is still used.
+    snapshot.write_text(
+        _json.dumps({
+            "workspace_key": workspace_key(str(mine)),
+            "tmux": {"socket_tmpdir": "/my/socket/dir"},
+        }),
+        encoding="utf-8",
+    )
+    assert pinned_socket_tmpdir(str(state), str(mine)) == "/my/socket/dir"

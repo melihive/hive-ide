@@ -35,8 +35,8 @@
     {
       "name": "the refusal stops naming the conversation it did not resume",
       "file": "hive_ide/frame.py",
-      "old": "                    f\"points at {established}\" if established",
-      "new": "                    \"points at it\" if established"
+      "old": "                    f\"was resuming {established}\" if established",
+      "new": "                    \"was resuming it\" if established"
     },
     {
       "name": "the refusal echoes the whole command again",
@@ -47,8 +47,8 @@
     {
       "name": "the refusal claims the conversation went untouched",
       "file": "hive_ide/frame.py",
-      "old": "                    f\"start a second conversation in its place; this session still \"",
-      "new": "                    f\"start a second conversation; the conversation is untouched and still \""
+      "old": "                    f\"start a second conversation in its place; it {tried}.\"",
+      "new": "                    f\"start a second conversation; the conversation is untouched; it {tried}.\""
     }
   ]
 }

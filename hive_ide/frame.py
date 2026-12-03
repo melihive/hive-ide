@@ -2370,6 +2370,28 @@ class Frame:
             # that here is `unknown-is-not-a-verdict` applied to a launch. Attach
             # is excluded by construction, since it is never FRESH.
             if driver.get("id") == "claude" and selected.kind == LAUNCH_FRESH:
+                # RE-READ before retrying. `selected` was resolved before the agent
+                # started, and a fresh launch ACQUIRES a conversation while it runs
+                # -- the hook writes the id as soon as the first turn lands. So a
+                # user can open a fresh chat, talk for an hour, hit a crash, and the
+                # pre-run verdict still says "there is nothing here to lose", which
+                # permits the retry to open a SECOND chat under the same name. That
+                # is the same defect as replacing a resumed conversation, one step
+                # later in time, and a stale read is what hides it.
+                current = self.store.read("sessions", record["id"]) or record
+                acquired = (
+                    ((current.get("driver") or {}).get("resume") or {}).get("reference")
+                )
+                if acquired:
+                    # Reported as what it is -- acquired mid-run, not resumed -- so
+                    # the message never claims a destination this launch was given.
+                    raise HiveIdeError(
+                        f"{argv[0] if argv else 'The agent'} exited with status "
+                        f"{result.returncode} (in {record['working_dir']}). It "
+                        f"started fresh and took conversation {acquired} while it "
+                        f"ran, so Hive did not start a second conversation in its "
+                        f"place."
+                    )
                 fallback_argv = ["claude"]
                 name = " ".join(str(record.get("name") or "").split())
                 if name:
@@ -2402,15 +2424,20 @@ class Frame:
                 # credential in its arguments (`--token …`), and this message goes to
                 # stderr. The executable and the exit status identify the launch
                 # without printing arbitrary argv.
-                points_at = (
-                    f"points at {established}" if established
-                    else "points at the conversation its command names"
+                # Says what Hive ATTEMPTED, not what the session points at NOW.
+                # `established` was resolved BEFORE the agent ran, so a concurrent
+                # `attach-conversation` can persist a different reference while it
+                # runs -- and then "this session still points at X" is a
+                # present-tense claim about state this code last saw minutes ago.
+                # The attempt is a fact we observed; the current pointer is not.
+                tried = (
+                    f"was resuming {established}" if established
+                    else "was resuming the conversation its command names"
                 )
                 raise HiveIdeError(
                     f"{argv[0] if argv else 'The agent'} exited with status "
                     f"{result.returncode} (in {record['working_dir']}). Hive did not "
-                    f"start a second conversation in its place; this session still "
-                    f"{points_at}."
+                    f"start a second conversation in its place; it {tried}."
                 )
             raise HiveIdeError(f"The agent exited with status {result.returncode}.")
         self.clear_sleep(record)
