@@ -1097,7 +1097,8 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
     tmp_path, monkeypatch
 ):
     """The launchd case, on a real server: the client (and so the server it
-    starts) has only `/usr/bin:/bin`, and the driver lives in `~/.local/bin`.
+    starts) has only the bare system path plus tmux's own directory, and the
+    driver lives in `~/.local/bin`, which is NOT on it.
     tmux gives the pane the CLIENT's PATH, so only a PATH set inside the pane
     command reaches the driver — through `build` and through `respawn_agent`."""
     home = tmp_path / "home"
@@ -1108,7 +1109,18 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
     stub.write_text(f'#!/bin/sh\necho "$1" >> {shlex.quote(str(marker))}\n', encoding="utf-8")
     stub.chmod(0o755)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    # "Minimal" has to mean minimal-but-tmux-reachable, not a literal
+    # `/usr/bin:/bin`. That literal bakes in Debian's layout: apt puts tmux in
+    # /usr/bin, but Homebrew puts it in /opt/homebrew/bin (or /usr/local/bin), so
+    # on macOS the test stripped away tmux ITSELF and died with
+    # `FileNotFoundError: 'tmux'` before reaching anything it meant to check.
+    # The scenario is a launchd client that can find tmux and CANNOT find the
+    # driver, so tmux's own directory belongs on the path and `~/.local/bin`
+    # still does not.
+    minimal_path = os.pathsep.join(
+        dict.fromkeys([str(Path(shutil.which("tmux")).parent), "/usr/bin", "/bin"])
+    )
+    monkeypatch.setenv("PATH", minimal_path)
     monkeypatch.setenv("SHELL", "/bin/sh")
     for var in ("PIPX_BIN_DIR", "PNPM_HOME", "NPM_CONFIG_PREFIX", "TMUX", "TMUX_PANE"):
         monkeypatch.delenv(var, raising=False)
@@ -1139,7 +1151,9 @@ def test_a_driver_launch_finds_a_per_user_driver_from_a_minimal_path_client(
 
     try:
         target = frame.build(record)
-        assert frame.tmux(["show-environment", "-g", "PATH"]).stdout.strip() == "PATH=/usr/bin:/bin"
+        assert frame.tmux(["show-environment", "-g", "PATH"]).stdout.strip() == (
+            f"PATH={minimal_path}"
+        )
         assert launched() == ["built"]
 
         record["driver"]["launch_argv"] = ["hive-ide-stub-driver", "respawned"]

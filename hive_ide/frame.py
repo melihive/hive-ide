@@ -4188,9 +4188,22 @@ class Frame:
             ],
         )
         # A FORMAT here, not an if-shell: tmux chooses the VALUE of -w/-h.
+        #
+        # The `%` sits OUTSIDE the ternary, and that is not cosmetic. tmux runs
+        # `display-message`/format output through strftime, and the two libcs
+        # disagree about a `%` that emerges from inside `#{?...}`: glibc keeps it,
+        # BSD (macOS) eats it. Measured on both, tmux 3.8 either side:
+        #
+        #     #{?x,96%,52%}   ->  Linux "52%"   macOS "52"     <- `-w 52` is CELLS
+        #     #{?x,96,52}%    ->  Linux "52%"   macOS "52%"
+        #
+        # So the inside form silently sized every popup on macOS in columns
+        # instead of percent -- a 52-cell box on a wide screen, and on a phone a
+        # "96%" popup that is 96 cells wide. Keeping the ternary purely numeric
+        # and appending the literal `%` gives the same string on both platforms.
         mobile_popup = IdeLayout.tmux_popup_mobile_format()
-        new_popup_width = "#{?" + mobile_popup + ",96%,52%}"
-        new_popup_height = "#{?" + mobile_popup + ",92%,42%}"
+        new_popup_width = "#{?" + mobile_popup + ",96,52}%"
+        new_popup_height = "#{?" + mobile_popup + ",92,42}%"
         if key := keys.get("new"):
             self.tmux(
                 [
