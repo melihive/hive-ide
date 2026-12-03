@@ -1,6 +1,6 @@
 {
   "gate": "tests/test_protocol.py",
-  "filter": "failed_resume or promises_nothing or carried_conversation or merely_names",
+  "filter": "failed_resume or promises_nothing or carried_conversation or merely_names or took_a_conversation",
   "mutants": [
     {
       "name": "a failed resume falls back to a fresh conversation again",
@@ -41,14 +41,20 @@
     {
       "name": "the refusal echoes the whole command again",
       "file": "hive_ide/frame.py",
-      "old": "                    f\"{argv[0] if argv else 'The agent'} exited with status \"",
-      "new": "                    f\"{shlex.join(argv)} exited with status \""
+      "old": "                    f\"{argv[0] if argv else 'The agent'} exited with status \"\n                    f\"{result.returncode} (in {record['working_dir']}). Hive did not \"",
+      "new": "                    f\"{shlex.join(argv)} exited with status \"\n                    f\"{result.returncode} (in {record['working_dir']}). Hive did not \""
     },
     {
       "name": "the refusal claims the conversation went untouched",
       "file": "hive_ide/frame.py",
       "old": "                    f\"start a second conversation in its place; it {tried}.\"",
       "new": "                    f\"start a second conversation; the conversation is untouched; it {tried}.\""
+    },
+    {
+      "name": "the retry trusts the pre-run read, so a mid-run conversation is replaced",
+      "file": "hive_ide/frame.py",
+      "old": "                current = self.store.read(\"sessions\", record[\"id\"]) or record",
+      "new": "                current = record"
     }
   ]
 }
