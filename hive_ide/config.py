@@ -144,16 +144,20 @@ def _sidebar_config(
     icons = incoming.get("icons") or {}
     if not isinstance(icons, dict):
         raise UsageError("Config field 'sidebar.icons' must be an object.")
-    # `theme.agents.<id>.icon` used to feed driver icons here. Removed after
-    # checking the actual config files: no machine on the fleet carries a `theme`
-    # key at all, so the bridge could only ever have fired for a hand-written
-    # config nobody has. `theme` ITSELF stays live (resolved and published below);
-    # only this one shim is gone, so a user who does set `theme.agents` now gets
-    # the default driver icon instead of a silently honoured legacy override.
+    # No machine on this fleet carries a `theme` key at all, so this bridge is
+    # inert here -- but it is a published config surface, and silently dropping
+    # it turns an outside user's working driver icon back into the default with
+    # nothing said. `sidebar.icons.drivers` wins; this is only the fallback.
+    legacy_agents = ((config.get("theme") or {}).get("agents") or {})
+    legacy_driver_icons = {
+        driver_id: definition["icon"]
+        for driver_id, definition in legacy_agents.items()
+        if isinstance(definition, dict) and definition.get("icon")
+    }
     incoming_drivers = icons.get("drivers") or {}
     if not isinstance(incoming_drivers, dict):
         raise UsageError("Config field 'sidebar.icons.drivers' must be an object.")
-    driver_overrides = dict(incoming_drivers)
+    driver_overrides = {**legacy_driver_icons, **incoming_drivers}
     providers_incoming = icons.get("providers") or {}
     if not isinstance(providers_incoming, dict):
         raise UsageError("Config field 'sidebar.icons.providers' must be an object.")

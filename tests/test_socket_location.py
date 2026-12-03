@@ -92,12 +92,16 @@ def test_a_legacy_address_that_cannot_be_probed_keeps_it_too(tmp_path, monkeypat
     ) is None
 
 
-def test_a_fresh_frame_gets_the_durable_directory(tmp_path):
+def test_a_fresh_frame_gets_the_durable_directory(short_tmp_path):
+    """`short_tmp_path`, not `tmp_path`: on macOS pytest's own directory is ~130
+    characters, over the 100-byte socket budget, so the resolver rightly answers
+    None there and this test asserted something the platform cannot do."""
     chosen = durable_socket_tmpdir(
-        state_home=tmp_path, socket="s", previous=None, listening=lambda p: False,
+        state_home=short_tmp_path, socket="s", previous=None,
+        listening=lambda p: False,
     )
 
-    assert chosen == str(tmp_path / "sockets")
+    assert chosen == str(short_tmp_path / "sockets")
 
 
 def test_a_path_that_would_not_fit_falls_back_to_tmux_default(tmp_path):

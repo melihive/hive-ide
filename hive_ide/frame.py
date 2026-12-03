@@ -2359,11 +2359,17 @@ class Frame:
             # for "every conversation this command can reach"; this asks it.
             reachable = selected.collides_with()
             promised = reachable[0] if reachable else None
-            if (
-                driver.get("id") == "claude"
-                and selected.kind != LAUNCH_ATTACH
-                and not promised
-            ):
+            # ONLY a launch whose destination is established as FRESH may retry.
+            # Gating on "no conversation id was found" was too weak: an explicit
+            # `claude --resume incident-review` or `claude --continue` names no
+            # UUID, so nothing landed in `collides_with()` and the retry ran --
+            # substituting a brand-new chat for the one the user asked to continue,
+            # which is the whole defect this guard exists to stop. `LAUNCH_UNKNOWN`
+            # is precisely "the destination cannot be established" and the drivers
+            # module already refuses to fold it into either other kind; honouring
+            # that here is `unknown-is-not-a-verdict` applied to a launch. Attach
+            # is excluded by construction, since it is never FRESH.
+            if driver.get("id") == "claude" and selected.kind == LAUNCH_FRESH:
                 fallback_argv = ["claude"]
                 name = " ".join(str(record.get("name") or "").split())
                 if name:
@@ -2377,6 +2383,14 @@ class Frame:
                         "driver": driver.get("id"),
                         "opened": "claude",
                     }
+            # What may be NAMED back to the user is only a reference this
+            # installation established -- `selected.reference`. `collides_with()`
+            # also reports ids merely SCANNED out of the command, and that scan
+            # matches any UUID-shaped argument, `--token=<uuid>` included; printing
+            # the first of those to stderr would publish a credential. So the
+            # message names the destination when we promised one, and otherwise
+            # says a conversation is still pointed at without quoting it.
+            established = selected.reference if selected.reference in (reachable or ()) else None
             if promised:
                 # Says only what was OBSERVED. "The conversation is untouched" was
                 # a claim this code cannot support: the user may have resumed, talked
@@ -2388,11 +2402,15 @@ class Frame:
                 # credential in its arguments (`--token …`), and this message goes to
                 # stderr. The executable and the exit status identify the launch
                 # without printing arbitrary argv.
+                points_at = (
+                    f"points at {established}" if established
+                    else "points at the conversation its command names"
+                )
                 raise HiveIdeError(
                     f"{argv[0] if argv else 'The agent'} exited with status "
                     f"{result.returncode} (in {record['working_dir']}). Hive did not "
                     f"start a second conversation in its place; this session still "
-                    f"points at {promised}."
+                    f"{points_at}."
                 )
             raise HiveIdeError(f"The agent exited with status {result.returncode}.")
         self.clear_sleep(record)

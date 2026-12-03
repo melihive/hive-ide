@@ -336,3 +336,27 @@ def drivers_on_path(monkeypatch, tmp_path):
 
     monkeypatch.setattr(shutil, "which", which)
     return stand_in
+
+
+@pytest.fixture
+def short_tmp_path():
+    """A temp directory short enough to hold a real AF_UNIX socket path.
+
+    `sockaddr_un.sun_path` is 108 bytes on Linux and **104 on macOS**, and the
+    package budgets 100 for it (`config.SOCKET_PATH_BUDGET`). pytest's own
+    `tmp_path` is fine on Linux but on macOS expands to roughly 130 characters --
+
+        /private/var/folders/q2/<20 chars>/T/pytest-of-runner/pytest-0/<test name>0/
+
+    -- so two tests asserted behaviour the platform cannot reach: one bound a real
+    socket there (`OSError: AF_UNIX path too long`) and one asserted the durable
+    socket directory is adopted, which `durable_socket_tmpdir` CORRECTLY refuses
+    over the budget. Production was right in both; the fixture was wrong. Use this
+    wherever a test binds a socket or asserts a socket path is accepted, and
+    `tmp_path` everywhere else.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="hv", dir="/tmp"))
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)

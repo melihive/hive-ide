@@ -51,6 +51,7 @@ WORKSPACE_MUTATIONS = frozenset(
         "adopt",
         "plan",
         "attach-conversation",
+        "record-error",
         "clear-error",
         "create",
         "driver-rename",
@@ -1164,6 +1165,35 @@ def cmd_status_event(args: argparse.Namespace) -> dict[str, Any]:
     return document
 
 
+def cmd_error(args: argparse.Namespace) -> dict[str, Any]:
+    """Record a recoverable frame/sidebar error.
+
+    Has no caller in this package -- production records in-process
+    (`frame.py` writes the `errors` collection directly) -- but it is a PUBLISHED
+    CLI command and the write half of a pair whose read half (`clear-error`) the
+    Hive skill does call. An external hook script is exactly the caller a public
+    write command is for, so dropping it is a major-version decision rather than
+    a cleanup.
+    """
+    store, _ = _context(args)
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "workspace_key": store.workspace_key,
+        "session_id": args.session_id,
+        "component": args.component,
+        "summary": args.summary,
+        "detail": (args.detail or "")[:8192],
+        "retryable": args.retryable,
+        "recovery": args.recovery,
+        "observed_at": utc_now(),
+    }
+    if args.session_id:
+        store.write("errors", args.session_id, document)
+    else:
+        store.write_path(store.frame_error_path(), document)
+    return document
+
+
 def cmd_clear_error(args: argparse.Namespace) -> dict[str, Any]:
     store, _ = _context(args)
     removed = (
@@ -2189,6 +2219,7 @@ def build_parser() -> argparse.ArgumentParser:
         "relayout": "Reapply or adopt the tmux frame geometry.",
         "purge": "Permanently remove a session and all package state for it.",
         "status-event": "Record agent activity for hooks.",
+        "record-error": "Record a recoverable frame/sidebar error.",
         "clear-error": "Clear a recorded session error.",
         "repair": "Validate sessions and safely heal broken records/windows.",
         "snapshot": "Inspect live tmux frame state.",
@@ -2381,6 +2412,15 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("--conversation-reference")
     status.add_argument("--subagents-running", type=int)
     status.set_defaults(handler=cmd_status_event)
+
+    error = command("record-error")
+    error.add_argument("--session-id")
+    error.add_argument("--component", required=True)
+    error.add_argument("--summary", required=True)
+    error.add_argument("--detail")
+    error.add_argument("--retryable", action="store_true")
+    error.add_argument("--recovery", required=True)
+    error.set_defaults(handler=cmd_error)
 
     clear = command("clear-error")
     clear.add_argument("--session-id")

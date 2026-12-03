@@ -13,6 +13,11 @@ import pytest
 
 from hive_ide import PROTOCOL_VERSION, SCHEMA_VERSION
 from hive_ide.activity import IdeActivity
+from hive_ide.adapters import (
+    DefaultCommandSurface,
+    DefaultPlanAdapter,
+    DefaultWorkspaceAdapter,
+)
 from hive_ide.cli import main
 from hive_ide.config import _editor_argv, configured_registry
 from hive_ide.conversation import ConversationGuard
@@ -5065,7 +5070,14 @@ def test_a_carried_conversation_is_kept_even_though_it_was_never_promised(
     with pytest.raises(HiveIdeError) as failure:
         frame.current_chat(record)
 
-    assert "still points at carried-conversation" in str(failure.value)
+    message = str(failure.value)
+    assert "still points at" in message
+    assert "carried-conversation" not in message, (
+        "the message named an id taken from the COMMAND. That scan matches any "
+        "UUID-shaped argument, so a configured wrapper carrying `--token=<uuid>` "
+        "would have its credential printed to stderr; only a reference this "
+        "installation established may be quoted back"
+    )
     launches = [call for call in calls if call[0][0] != "ps"]
     assert launches == [
         (["custom-wrapper", "carried-conversation"], {"cwd": str(workspace)}),
@@ -5118,14 +5130,18 @@ def test_a_conversation_the_command_merely_names_is_not_betrayed(tmp_path, monke
     with pytest.raises(HiveIdeError) as failure:
         frame.current_chat(record)
 
-    assert "still points at named-only" in str(failure.value)
+    message = str(failure.value)
+    assert "still points at" in message
+    assert "named-only" not in message, "an id read off the command was quoted back"
     launches = [call for call in calls if call[0] != "ps"]
     assert launches == [["claude", "--resume", "named-only"]], (
         "a fresh chat was opened on top of a conversation the command named")
 
 
 def test_a_launch_that_promises_nothing_still_retries_bare(tmp_path, monkeypatch):
-    """The counterfactual for the test above — the fallback is scoped, not deleted.
+    """FRESH, not UNKNOWN: only an established fresh start has nothing to betray.
+
+    The counterfactual for the test above — the fallback is scoped, not deleted.
 
     The reachable case is a command this installation cannot interpret that names
     no conversation: a configured wrapper, rendered by someone else's definition.
@@ -5134,7 +5150,7 @@ def test_a_launch_that_promises_nothing_still_retries_bare(tmp_path, monkeypatch
     its selected argv already IS the bare command — which is why this test drives
     the selection directly rather than through a record that cannot reach it.
     """
-    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+    from hive_ide.frame import LAUNCH_FRESH, LaunchTarget
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -5155,7 +5171,7 @@ def test_a_launch_that_promises_nothing_still_retries_bare(tmp_path, monkeypatch
         frame,
         "prepare_agent_launch",
         lambda _record, **_kw: LaunchTarget(
-            LAUNCH_UNKNOWN, "claude", None, None, ("custom-wrapper", "--odd"), ()
+            LAUNCH_FRESH, "claude", None, None, ("custom-wrapper", "--odd"), ()
         ),
     )
     calls = []
@@ -7055,3 +7071,115 @@ def test_a_stale_pane_id_with_no_server_evidence_is_still_unknown(
 
     assert frame.caller_server() is None
     assert frame.pane_is_caller("%16") is None
+
+
+def test_default_adapters_are_complete_noops(tmp_path):
+    """`hive_ide.adapters` is a PUBLISHED extension point, not dead code.
+
+    It has no caller in this package and no entry-point group, which is exactly
+    what a host-facing protocol looks like from the inside -- and CONTRIBUTING.md
+    directs host-specific workspace, plan and command behaviour "behind adapters
+    or plugin entry points". An outside host importing `WorkspaceAdapter` is the
+    documented use, so removing the module is a MAJOR-version decision, not a
+    cleanup. This test is what keeps it from reading as unreferenced to the next
+    survey; the docstring is what keeps it from being deleted anyway.
+    """
+    workspace = DefaultWorkspaceAdapter().resolve(tmp_path)
+    assert workspace.key == str(tmp_path.resolve())
+    plan = DefaultPlanAdapter().resolve(None, workspace)
+    assert plan == {"path": None, "active_task": None}
+    assert DefaultPlanAdapter().active_task(plan) is None
+    assert DefaultCommandSurface().before_create(workspace, "TEST") is None
+    assert DefaultCommandSurface().after_archive({}) is None
+
+
+def test_an_explicit_resume_that_fails_does_not_start_a_fresh_chat(tmp_path, monkeypatch):
+    """`claude --resume incident-review` and `claude --continue` name NO uuid.
+
+    The first version of this guard asked whether the launch had a conversation
+    ID to lose, so an explicit resume by NAME -- or a bare `--continue` -- put
+    nothing in `collides_with()`, the retry ran, and a brand-new chat replaced the
+    one the user asked to continue. That is the defect the guard exists to stop,
+    reached through the selector rather than around it. The kind is the right
+    question: `LAUNCH_UNKNOWN` means "the destination cannot be established", and
+    unknown must route to the inert outcome, never to a fresh start.
+    """
+    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+
+    for command in (("claude", "--resume", "incident-review"), ("claude", "--continue")):
+        workspace = tmp_path / f"ws{len(command)}"
+        workspace.mkdir()
+        store = StateStore(tmp_path / "state", workspace)
+        record = store.create_session(
+            name="CHAT",
+            working_dir=workspace,
+            source=_source(),
+            driver=bundled_drivers()["claude"].resolve(
+                name="CHAT", working_dir=str(workspace), conversation_reference=None,
+            ),
+        )
+        frame = Frame(store)
+        monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+        monkeypatch.setattr(
+            frame, "prepare_agent_launch",
+            lambda _record, _c=command, **_kw: LaunchTarget(
+                LAUNCH_UNKNOWN, "claude", None, None, _c, (),
+            ),
+        )
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+        monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
+        with pytest.raises(HiveIdeError):
+            frame.current_chat(record)
+
+        launches = [argv for argv in calls if argv and argv[0] != "ps"]
+        assert launches == [list(command)], (
+            f"{' '.join(command)} failed and Hive started a fresh chat on top of "
+            f"the conversation it was asked to continue: {launches}"
+        )
+
+
+def test_a_credential_in_the_command_is_never_printed(tmp_path, monkeypatch):
+    """The id scan matches ANY uuid-shaped argument, `--token=<uuid>` included.
+
+    `collides_with()` reports every conversation a command can reach, and it finds
+    them by shape. A configured wrapper authenticating with a UUID token therefore
+    puts that token in the list -- and this message goes to stderr, where a CI log
+    or a shared terminal keeps it. Only a reference this installation established
+    may be named back.
+    """
+    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+
+    secret = "fa11bade-dead-4bee-8fed-0123456789ab"
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="CHAT",
+        working_dir=workspace,
+        source=_source(),
+        driver=bundled_drivers()["claude"].resolve(
+            name="CHAT", working_dir=str(workspace), conversation_reference=None,
+        ),
+    )
+    frame = Frame(store)
+    monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+    monkeypatch.setattr(
+        frame, "prepare_agent_launch",
+        lambda _record, **_kw: LaunchTarget(
+            LAUNCH_UNKNOWN, "claude", None, secret,
+            ("custom-wrapper", f"--token={secret}"), (),
+        ),
+    )
+    monkeypatch.setattr(
+        "hive_ide.frame.subprocess.run",
+        lambda argv, **kw: SimpleNamespace(returncode=1, stdout="", stderr=""),
+    )
+    with pytest.raises(HiveIdeError) as failure:
+        frame.current_chat(record)
+
+    assert secret not in str(failure.value), "the token reached stderr"

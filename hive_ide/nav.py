@@ -71,8 +71,16 @@ class IdeNav:
         frame and find no windows to move between.
         """
         pinned = pinned_socket_tmpdir(state_home, key)
-        if pinned and os.environ.get("TMUX_TMPDIR") != pinned:
-            IdeNav._tmux_env = {**os.environ, "TMUX_TMPDIR": pinned}
+        # Assigned on EVERY call, `None` included. Leaving the previous value in
+        # place when this workspace pins nothing would carry workspace A's socket
+        # directory into a later in-process call for workspace B -- and with a
+        # shared socket NAME that is not a missed resize, it is resizing A's
+        # windows while believing it is B.
+        IdeNav._tmux_env = (
+            {**os.environ, "TMUX_TMPDIR": pinned}
+            if pinned and os.environ.get("TMUX_TMPDIR") != pinned
+            else None
+        )
 
     @staticmethod
     def _snapshot_path(skill_dir: Path, repo: str) -> Path:

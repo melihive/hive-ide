@@ -751,14 +751,18 @@ def test_a_foreground_relayout_addresses_the_frames_own_socket_directory(
         )
         assert owner._tmux_env["TMUX_TMPDIR"] == "/pinned/dir"
 
-    # An UNPINNED frame must keep inheriting: `None` is the instruction to use
-    # tmux's own default, which is exactly what such a frame did when it started.
+    # An UNPINNED frame must keep inheriting -- and crucially must CLEAR whatever
+    # the previous workspace left behind. Deliberately NOT reset first: resetting
+    # here is what hid the carryover, since the assertion then passed whether or
+    # not the production line cleared anything.
     unpinned = str(tmp_path / "other")
     for owner in (IdeRelayout, IdeNav):
-        monkeypatch.setattr(owner, "_tmux_env", None, raising=False)
+        assert owner._tmux_env is not None, "fixture: A's pin should still be set"
         owner._pin_socket_dir(str(state), unpinned)
         assert owner._tmux_env is None, (
-            f"{owner.__name__} pinned a directory for a frame that pinned none"
+            f"{owner.__name__} carried the previous workspace's socket directory "
+            "into this one; with a shared socket name it would drive the wrong "
+            "server's windows"
         )
 
 
@@ -791,4 +795,35 @@ def test_the_resolved_socket_directory_actually_reaches_tmux(tmp_path, monkeypat
             f"{owner.__name__}._tmux ran tmux with the ambient environment, so the "
             "socket name resolves under the wrong directory and finds a different "
             f"server; it passed env={seen.get('env')!r}"
+        )
+
+
+def test_a_noncanonical_workspace_key_still_finds_the_pinned_directory(
+    tmp_path, monkeypatch
+):
+    """`StateStore` RESOLVES a workspace key before hashing it; so must this.
+
+    `hive-ide --workspace-key .` is a legal invocation, and a relative or
+    unresolved key hashed raw lands on a different directory than the one the
+    store wrote. The failure is the quiet kind: the command reads the correct
+    workspace state and then addresses tmux's DEFAULT socket directory, so it
+    talks to a different server than the frame it just read about.
+    """
+    from hive_ide.paths import pinned_socket_tmpdir, workspace_hash
+
+    state = tmp_path / "state"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    canonical = str(repo.resolve())
+    snapshot = state / "workspaces" / workspace_hash(canonical) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text(
+        json.dumps({"tmux": {"socket_tmpdir": "/pinned/dir"}}), encoding="utf-8"
+    )
+
+    monkeypatch.chdir(repo)
+    for key in (".", str(repo), canonical, str(repo) + "/"):
+        assert pinned_socket_tmpdir(str(state), key) == "/pinned/dir", (
+            f"the key {key!r} missed the snapshot the store wrote; relayout would "
+            "read this workspace and then drive a different tmux server"
         )

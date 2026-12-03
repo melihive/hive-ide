@@ -110,8 +110,16 @@ class IdeRelayout:
         right behaviour for an unpinned frame and for the keybinding path.
         """
         pinned = pinned_socket_tmpdir(state_home, key)
-        if pinned and os.environ.get("TMUX_TMPDIR") != pinned:
-            IdeRelayout._tmux_env = {**os.environ, "TMUX_TMPDIR": pinned}
+        # Assigned on EVERY call, `None` included. Leaving the previous value in
+        # place when this workspace pins nothing would carry workspace A's socket
+        # directory into a later in-process call for workspace B -- and with a
+        # shared socket NAME that is not a missed resize, it is resizing A's
+        # windows while believing it is B.
+        IdeRelayout._tmux_env = (
+            {**os.environ, "TMUX_TMPDIR": pinned}
+            if pinned and os.environ.get("TMUX_TMPDIR") != pinned
+            else None
+        )
 
     @staticmethod
     def _zoomed(socket: str, win: str) -> bool:

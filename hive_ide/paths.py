@@ -59,7 +59,16 @@ def pinned_socket_tmpdir(state_home: str | Path, key: str) -> str:
     Returns `''` for unknown as well as for unpinned, and the two are the same
     instruction here: use tmux's own default, which is what an unpinned frame did.
     """
-    snapshot = Path(state_home).expanduser() / "workspaces" / workspace_hash(key) / "config.json"
+    # `workspace_key()` RESOLVES before hashing and `StateStore` does the same, so
+    # hashing the raw string here would disagree with the store for any
+    # non-canonical key -- `--workspace-key .` reads the right state and then
+    # addresses the default socket directory. Same normalisation, same hash.
+    snapshot = (
+        Path(state_home).expanduser()
+        / "workspaces"
+        / workspace_hash(workspace_key(key))
+        / "config.json"
+    )
     try:
         saved = json.loads(snapshot.read_text(encoding="utf-8"))
     except (OSError, ValueError):
