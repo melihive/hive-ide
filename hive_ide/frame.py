@@ -2361,7 +2361,27 @@ class Frame:
             # conversation is running in the background, and starting a new one
             # under this session's name would hide it behind a chat that looks
             # like it.
-            if driver.get("id") == "claude" and selected.kind != LAUNCH_ATTACH:
+            #
+            # Neither does a failed RESUME, for the same reason one step removed.
+            # A launch that promised a conversation and then started a different
+            # one is indistinguishable, afterwards, from the promised one having
+            # been lost: the new conversation takes the session's name and its
+            # pane, the frame records the new id, and the promised one is filed
+            # into `resume_history` without a word. Observed 2026-12-03 on the
+            # `RFR` session — eight ids, seven of them forty-line stubs, while
+            # the 2632-line conversation it kept promising sat untouched on disk.
+            # Nothing was lost either time; it was unreachable, which reads as
+            # loss and is worse, because nothing reports it.
+            #
+            # So the fallback is for a launch that promised NOTHING. A fresh
+            # start has no conversation to betray, and retrying it bare is the
+            # kindness it was written for.
+            promised = selected.reference or selected.carried
+            if (
+                driver.get("id") == "claude"
+                and selected.kind != LAUNCH_ATTACH
+                and not promised
+            ):
                 fallback_argv = ["claude"]
                 name = " ".join(str(record.get("name") or "").split())
                 if name:
@@ -2375,6 +2395,13 @@ class Frame:
                         "driver": driver.get("id"),
                         "opened": "claude",
                     }
+            if promised:
+                raise HiveIdeError(
+                    f"The agent exited with status {result.returncode} without "
+                    f"resuming {promised}. The conversation is untouched and this "
+                    f"session still points at it; nothing was started in its place. "
+                    f"Tried: {shlex.join(argv)} (in {record['working_dir']})."
+                )
             raise HiveIdeError(f"The agent exited with status {result.returncode}.")
         self.clear_sleep(record)
         self._clear_open_error(record)

@@ -4955,7 +4955,22 @@ def test_current_chat_selects_plain_agent_pane_without_conversation_reference(
     ]
 
 
-def test_current_chat_opens_plain_claude_when_resume_fails(tmp_path, monkeypatch):
+def test_a_failed_resume_keeps_its_conversation_instead_of_starting_another(
+    tmp_path, monkeypatch
+):
+    """This test used to assert the opposite, and that is the whole point.
+
+    It pinned a fallback that re-ran bare `claude --name <session>` whenever a
+    promised resume exited nonzero. A green suite therefore certified the defect:
+    the session kept its name and its pane, the frame recorded the NEW
+    conversation, and the promised one went into `resume_history` unreported.
+    Observed on the live `RFR` session 2026-12-03 — eight ids, seven of them
+    forty-line stubs, while the 2632-line conversation it kept promising sat
+    untouched on disk. Nothing was deleted; it was unreachable, which reads as
+    loss and is worse, because nothing says so.
+
+    A launch that promises nothing still falls back — see the test below.
+    """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     store = StateStore(tmp_path / "state", workspace)
@@ -4975,29 +4990,45 @@ def test_current_chat_opens_plain_claude_when_resume_fails(tmp_path, monkeypatch
 
     def fake_run(argv, **kwargs):
         calls.append((argv, kwargs))
-        if argv == ["claude", "--resume", "conversation-1", "--name", "CHAT"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
 
     monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
-    result = frame.current_chat(record)
+    with pytest.raises(HiveIdeError) as failure:
+        frame.current_chat(record)
 
-    assert result == {
-        "session_id": record["id"],
-        "driver": "claude",
-        "opened": "claude",
-    }
-    # `chat` reads the process table first (the holder check that keeps it from
-    # starting a second driver on a live conversation); these tests are about the
-    # launch itself.
+    # The refusal names the conversation, so the user can act on it. Asserted as
+    # the PHRASE, not as the bare id: the message also echoes the command it
+    # tried, which contains the id, so `"conversation-1" in message` passes even
+    # when the sentence has stopped naming it.
+    assert "without resuming conversation-1" in str(failure.value)
+
     launches = [call for call in calls if call[0][0] != "ps"]
     assert launches == [
         (["claude", "--resume", "conversation-1", "--name", "CHAT"], {"cwd": str(workspace)}),
-        (["claude", "--name", "CHAT"], {"cwd": str(workspace)}),
-    ]
+    ], "a second driver started after the promised resume failed"
+
+    # The promise survives the failure: the record still points at it, and the
+    # conversation was not filed away into history.
+    current = store.find_session(record["id"])
+    assert (current["driver"]["resume"] or {}).get("reference") == "conversation-1"
+    history = (current.get("agents") or {}).get("resume_history") or {}
+    assert "conversation-1" not in (history.get("claude") or [])
 
 
-def test_current_chat_never_uses_claude_agents_when_resume_fails(tmp_path, monkeypatch):
+def test_a_carried_conversation_is_kept_even_though_it_was_never_promised(
+    tmp_path, monkeypatch
+):
+    """A command this installation cannot read may still plainly contain an id.
+
+    `carried` is that id: not a destination and never a claim, but a command that
+    carries it can reach it. So it is just as betrayable as a promised one, and
+    falling back past it starts a second conversation on top of work the user can
+    see in their own command. Scoping the fallback on `reference` alone leaves
+    this case open, and the suite stayed green when it was — which is why this
+    test exists separately rather than as another assertion above.
+    """
+    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     store = StateStore(tmp_path / "state", workspace)
@@ -5008,29 +5039,89 @@ def test_current_chat_never_uses_claude_agents_when_resume_fails(tmp_path, monke
         driver=bundled_drivers()["claude"].resolve(
             name="CHAT",
             working_dir=str(workspace),
-            conversation_reference="stale-conversation",
+            conversation_reference=None,
         ),
     )
     frame = Frame(store)
     monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+    monkeypatch.setattr(
+        frame,
+        "prepare_agent_launch",
+        lambda _record, **_kw: LaunchTarget(
+            LAUNCH_UNKNOWN,
+            "claude",
+            None,
+            "carried-conversation",
+            ("custom-wrapper", "carried-conversation"),
+            (),
+        ),
+    )
     calls = []
 
     def fake_run(argv, **kwargs):
         calls.append((argv, kwargs))
-        if argv == ["claude", "--resume", "stale-conversation", "--name", "CHAT"]:
-            return SimpleNamespace(returncode=1, stdout="", stderr="")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
+
+    monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
+    with pytest.raises(HiveIdeError) as failure:
+        frame.current_chat(record)
+
+    assert "without resuming carried-conversation" in str(failure.value)
+    launches = [call for call in calls if call[0][0] != "ps"]
+    assert launches == [
+        (["custom-wrapper", "carried-conversation"], {"cwd": str(workspace)}),
+    ], "a bare claude started on top of a conversation the command carried"
+
+
+def test_a_launch_that_promises_nothing_still_retries_bare(tmp_path, monkeypatch):
+    """The counterfactual for the test above — the fallback is scoped, not deleted.
+
+    The reachable case is a command this installation cannot interpret that names
+    no conversation: a configured wrapper, rendered by someone else's definition.
+    It promises nothing, so a bare retry betrays nothing, and that is the kindness
+    the fallback was written for. A plain fresh launch cannot exercise it at all —
+    its selected argv already IS the bare command — which is why this test drives
+    the selection directly rather than through a record that cannot reach it.
+    """
+    from hive_ide.frame import LAUNCH_UNKNOWN, LaunchTarget
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    store = StateStore(tmp_path / "state", workspace)
+    record = store.create_session(
+        name="CHAT",
+        working_dir=workspace,
+        source=_source(),
+        driver=bundled_drivers()["claude"].resolve(
+            name="CHAT",
+            working_dir=str(workspace),
+            conversation_reference=None,
+        ),
+    )
+    frame = Frame(store)
+    monkeypatch.setattr(frame, "role_panes", lambda _session_id: {})
+    monkeypatch.setattr(
+        frame,
+        "prepare_agent_launch",
+        lambda _record, **_kw: LaunchTarget(
+            LAUNCH_UNKNOWN, "claude", None, None, ("custom-wrapper", "--odd"), ()
+        ),
+    )
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv == ["claude", "--name", "CHAT"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=1, stdout="", stderr="")
 
     monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
     result = frame.current_chat(record)
 
     assert result["opened"] == "claude"
-    # `chat` reads the process table first (the holder check that keeps it from
-    # starting a second driver on a live conversation); these tests are about the
-    # launch itself.
     launches = [call for call in calls if call[0][0] != "ps"]
     assert launches == [
-        (["claude", "--resume", "stale-conversation", "--name", "CHAT"], {"cwd": str(workspace)}),
+        (["custom-wrapper", "--odd"], {"cwd": str(workspace)}),
         (["claude", "--name", "CHAT"], {"cwd": str(workspace)}),
     ]
 

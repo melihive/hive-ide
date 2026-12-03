@@ -1,0 +1,36 @@
+{
+  "gate": "tests/test_protocol.py",
+  "filter": "failed_resume or promises_nothing or carried_conversation",
+  "mutants": [
+    {
+      "name": "a failed resume falls back to a fresh conversation again",
+      "file": "hive_ide/frame.py",
+      "old": "                and selected.kind != LAUNCH_ATTACH\n                and not promised\n            ):",
+      "new": "                and selected.kind != LAUNCH_ATTACH\n            ):"
+    },
+    {
+      "name": "the promise is read as absent, so every launch may fall back",
+      "file": "hive_ide/frame.py",
+      "old": "            promised = selected.reference or selected.carried",
+      "new": "            promised = None"
+    },
+    {
+      "name": "only the destination counts, so a carried id may be betrayed",
+      "file": "hive_ide/frame.py",
+      "old": "            promised = selected.reference or selected.carried",
+      "new": "            promised = selected.reference"
+    },
+    {
+      "name": "the fallback is deleted outright instead of scoped",
+      "file": "hive_ide/frame.py",
+      "old": "                and selected.kind != LAUNCH_ATTACH\n                and not promised\n            ):",
+      "new": "                and selected.kind != LAUNCH_ATTACH\n                and False\n            ):"
+    },
+    {
+      "name": "the refusal stops naming the conversation it did not resume",
+      "file": "hive_ide/frame.py",
+      "old": "                    f\"resuming {promised}. The conversation is untouched and this \"",
+      "new": "                    f\"resuming it. The conversation is untouched and this \""
+    }
+  ]
+}
