@@ -20,6 +20,8 @@ from hive_ide.frame import Frame
 from hive_ide.layout import IdeLayout
 from hive_ide.store import StateStore
 
+from conftest import tmux_wait_budget
+
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is unavailable")
 
@@ -1036,7 +1038,19 @@ def test_switching_windows_shows_the_right_order_and_never_blanks_the_pane(
         store.write("sessions", second["id"], record)
         assert [s["name"] for s in store.list("sessions")][0] == "BRAVO"
 
-        PAINT_CEILING_S = 5.0
+        # Through the shared budget, NOT a bare 5.0. This ceiling bounds how long
+        # the repaint may take, and on a contended CI runner a fixed five seconds
+        # measures the RUNNER, not the wake hook: macOS 3.13 failed here on
+        # 2026-12-03 while macOS 3.10 passed the identical test in the same run,
+        # and a re-run of the same commit went green. `tmux_wait_budget` scales by
+        # run-queue pressure per CPU and is what the other real-tmux tests use.
+        #
+        # This does NOT weaken the test. Both assertions below are unchanged: the
+        # pane must never go blank (and a longer window takes MORE samples, so
+        # that arm gets stricter), and the order must flip at all. What stops
+        # being asserted is a claim about machine speed -- which this test's own
+        # docstring already says it does not make.
+        PAINT_CEILING_S = tmux_wait_budget(base=5.0)
         frame.tmux(["select-window", "-t", win_second])
         started = time.monotonic()
         fresh_at_ms = None
@@ -1073,7 +1087,7 @@ def test_switching_windows_shows_the_right_order_and_never_blanks_the_pane(
             "rather than painted over, which is the regression this test exists for"
         )
         assert fresh_at_ms is not None, (
-            f"the pre-switch order was still on screen {PAINT_CEILING_S}s after the "
+            f"the pre-switch order was still on screen {PAINT_CEILING_S:.1f}s after the "
             "switch, with the keep-alive frozen: the wake hook did not repaint the "
             "sidebar, so the window shows the order from the last time it was displayed"
         )
