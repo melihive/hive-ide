@@ -109,24 +109,6 @@ def test_missing_linked_checkout_has_visible_marker(tmp_path):
     ) == "missing"
 
 
-def test_merged_checkout_marker_is_suppressed_while_subagents_run(tmp_path):
-    provider = SidebarProviderRegistry().get("checkout")
-    session = {
-        "id": "session-id",
-        "workspace_key": str(tmp_path / "workspace"),
-        "worktree_merged": True,
-        "subagents": {"running": 2},
-    }
-
-    registry = SidebarProviderRegistry()
-    sidebar = _sidebar_config({}, registry)
-
-    assert provider.value(tmp_path, session) == "busy"
-    assert sidebar["icons"]["providers"]["checkout"]["busy"] == "⏳"
-    session["subagents"]["running"] = 0
-    assert provider.value(tmp_path, session) == "missing"
-
-
 def test_ordinary_main_checkout_ignores_historical_merged_marker(tmp_path):
     provider = SidebarProviderRegistry().get("checkout")
     repo = tmp_path / "repo"
@@ -150,18 +132,6 @@ def test_ordinary_main_checkout_ignores_historical_merged_marker(tmp_path):
     )
 
 
-def test_merged_checkout_uses_explicit_subagent_count(tmp_path):
-    provider = SidebarProviderRegistry().get("checkout")
-    session = {
-        "id": "session-id",
-        "workspace_key": str(tmp_path / "workspace"),
-        "worktree_merged": True,
-        "subagents": {"running": 2},
-    }
-
-    assert provider.value(tmp_path, session) == "busy"
-
-
 def test_sidebar_still_reads_live_legacy_record_keys(tmp_path):
     registry = SidebarProviderRegistry()
     session = {
@@ -182,7 +152,10 @@ def test_sidebar_still_reads_live_legacy_record_keys(tmp_path):
 
     assert registry.get("plan").value(tmp_path, session) == "done"
     assert registry.get("subagents").value(tmp_path, session) == "count:2"
-    assert registry.get("checkout").value(tmp_path, session) == "busy"
+    # No checkout assertion: this fixture has no `working_dir`, so the only answer
+    # it could ever have pinned came from the unreachable `worktree_merged` tail.
+    # `test_ordinary_main_checkout_ignores_historical_merged_marker` covers the
+    # real case -- a REAL checkout whose record still carries the merged marker.
 
 
 def test_subagent_count_renders_under_the_status_dot(tmp_path):

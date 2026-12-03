@@ -16,6 +16,9 @@ import sys
 import time
 from pathlib import Path
 
+import os
+
+from .paths import pinned_socket_tmpdir
 from .state_compat import StateIO
 
 
@@ -34,6 +37,10 @@ class _PrepaintOverBudget(BaseException):
 
 class IdeNav:
     """One keypress: pick the neighbouring ide session and select its window."""
+    # Set only by `_pin_socket_dir`, for a foreground caller that has no pane
+    # env to inherit. `None` means inherit, which is correct everywhere else.
+    _tmux_env: dict[str, str] | None = None
+
 
     # A rapid n/p burst reuses a snapshot of the order so a live agent bumping its
     # session to the top mid-walk can't re-sort the list under you. The snapshot
@@ -47,8 +54,25 @@ class IdeNav:
 
     @staticmethod
     def _tmux(socket: str, args: list[str]) -> str:
-        r = subprocess.run(["tmux", "-L", socket, *args], capture_output=True, text=True)
+        r = subprocess.run(
+            ["tmux", "-L", socket, *args],
+            capture_output=True,
+            text=True,
+            env=IdeNav._tmux_env,
+        )
         return r.stdout.strip() if r.returncode == 0 else ""
+
+    @staticmethod
+    def _pin_socket_dir(state_home: str, key: str) -> None:
+        """See `IdeRelayout._pin_socket_dir` — same hazard, same fix.
+
+        `-L <name>` resolves under `TMUX_TMPDIR`, so a foreground caller with
+        nothing to inherit would address a different socket path than the pinned
+        frame and find no windows to move between.
+        """
+        pinned = pinned_socket_tmpdir(state_home, key)
+        if pinned and os.environ.get("TMUX_TMPDIR") != pinned:
+            IdeNav._tmux_env = {**os.environ, "TMUX_TMPDIR": pinned}
 
     @staticmethod
     def _snapshot_path(skill_dir: Path, repo: str) -> Path:
@@ -101,6 +125,7 @@ class IdeNav:
             parser.add_argument("--tmux-socket", required=True)
             parser.add_argument("--direction", choices=("next", "prev"), required=True)
             parsed = parser.parse_args(raw)
+            IdeNav._pin_socket_dir(parsed.state_home, parsed.workspace_key)
             skill_dir, repo = Path(parsed.state_home), parsed.workspace_key
             socket, direction = parsed.tmux_socket, parsed.direction
             current_session_id = parsed.session_id

@@ -347,7 +347,6 @@ import re
 import uuid
 from contextlib import redirect_stdout
 
-import pytest
 
 from hive_ide import modal_io
 from hive_ide.popup import MIN_POPUP_ROWS, _content_rows

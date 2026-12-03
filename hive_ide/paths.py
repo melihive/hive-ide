@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -40,3 +41,31 @@ def workspace_key(directory: str | Path | None = None) -> str:
 
 def workspace_hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+
+
+def pinned_socket_tmpdir(state_home: str | Path, key: str) -> str:
+    """The socket directory a frame PINNED, or `''` when it pinned none.
+
+    tmux resolves `-L <name>` under `TMUX_TMPDIR`, so the same socket name means a
+    different socket PATH in a different directory. A process that talks to a
+    pinned frame without passing the directory does not fail — it silently starts a
+    second, empty server and reports nothing wrong.
+
+    A tmux keybinding inherits the pane's `TMUX_TMPDIR` and needs none of this. The
+    caller that does is the FOREGROUND one: `hive-ide relayout` run from an ordinary
+    shell (the Hive skill exposes it as a command) has nothing to inherit, and 8 of
+    the 15 workspaces on this machine pin a directory.
+
+    Returns `''` for unknown as well as for unpinned, and the two are the same
+    instruction here: use tmux's own default, which is what an unpinned frame did.
+    """
+    snapshot = Path(state_home).expanduser() / "workspaces" / workspace_hash(key) / "config.json"
+    try:
+        saved = json.loads(snapshot.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(saved, dict):
+        return ""
+    tmux = saved.get("tmux")
+    pinned = tmux.get("socket_tmpdir") if isinstance(tmux, dict) else None
+    return str(pinned) if isinstance(pinned, str) and pinned else ""

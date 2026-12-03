@@ -8,6 +8,8 @@ opposite (agent pinned at its minimum, plan absorbing every spare column), which
 from __future__ import annotations
 
 import json
+import os
+from unittest import mock
 import subprocess
 import sys
 import time
@@ -705,4 +707,88 @@ def test_every_zoom_the_ladder_issues_is_one_guarded_command(monkeypatch):
         target = args[args.index("-t") + 1]
         assert args[-1].endswith(target), (
             f"guard asks about {target} but resizes {args[-1]!r}"
+        )
+
+
+def test_a_foreground_relayout_addresses_the_frames_own_socket_directory(
+    tmp_path, monkeypatch
+):
+    """`-L <name>` resolves under `TMUX_TMPDIR`, so the directory is part of the
+    address, not a detail.
+
+    `Frame.tmux` passes it on every call and says why in a comment. `IdeRelayout`
+    and `IdeNav` had their own wrappers that never did, which was harmless while
+    both only ever ran from a tmux keybinding — a pane exports `TMUX_TMPDIR`, so
+    they inherited it. But the Hive skill exposes `relayout` as a COMMAND, and from
+    an ordinary shell there is nothing to inherit: tmux then resolves the same
+    socket name to a different path and quietly starts a second, EMPTY server
+    rather than resizing the real one. Nothing errors; the layout just never moves.
+
+    Checked against the real machine before fixing: 8 of its 15 workspaces pin a
+    socket directory, so this is reachable rather than theoretical.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.paths import workspace_hash
+    from hive_ide.relayout import IdeRelayout
+
+    state = tmp_path / "state"
+    key = str(tmp_path / "repo")
+    snapshot = state / "workspaces" / workspace_hash(key) / "config.json"
+    snapshot.parent.mkdir(parents=True)
+    snapshot.write_text(
+        json.dumps({"tmux": {"socket": "hive-ide-next", "socket_tmpdir": "/pinned/dir"}}),
+        encoding="utf-8",
+    )
+
+    for owner in (IdeRelayout, IdeNav):
+        monkeypatch.setattr(owner, "_tmux_env", None, raising=False)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TMUX_TMPDIR", None)
+            owner._pin_socket_dir(str(state), key)
+        assert owner._tmux_env is not None, (
+            f"{owner.__name__} would inherit this shell's environment and resolve "
+            "the socket name under the wrong directory"
+        )
+        assert owner._tmux_env["TMUX_TMPDIR"] == "/pinned/dir"
+
+    # An UNPINNED frame must keep inheriting: `None` is the instruction to use
+    # tmux's own default, which is exactly what such a frame did when it started.
+    unpinned = str(tmp_path / "other")
+    for owner in (IdeRelayout, IdeNav):
+        monkeypatch.setattr(owner, "_tmux_env", None, raising=False)
+        owner._pin_socket_dir(str(state), unpinned)
+        assert owner._tmux_env is None, (
+            f"{owner.__name__} pinned a directory for a frame that pinned none"
+        )
+
+
+def test_the_resolved_socket_directory_actually_reaches_tmux(tmp_path, monkeypatch):
+    """Resolving the directory and not PASSING it is the original bug exactly.
+
+    The sibling test above pins that `_pin_socket_dir` works out the right
+    directory. That is worth nothing on its own: the defect being fixed was a
+    wrapper that ran tmux with the ambient environment. So this asserts the last
+    hop — that the environment the wrapper resolved is handed to the child.
+    """
+    from hive_ide.nav import IdeNav
+    from hive_ide.relayout import IdeRelayout
+
+    for owner in (IdeRelayout, IdeNav):
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(
+            owner, "_tmux_env", {"TMUX_TMPDIR": "/pinned/dir"}, raising=False
+        )
+        monkeypatch.setattr(
+            sys.modules[owner.__module__].subprocess, "run", fake_run
+        )
+        owner._tmux("hive-ide-next", ["list-windows"])
+        assert (seen.get("env") or {}).get("TMUX_TMPDIR") == "/pinned/dir", (
+            f"{owner.__name__}._tmux ran tmux with the ambient environment, so the "
+            "socket name resolves under the wrong directory and finds a different "
+            f"server; it passed env={seen.get('env')!r}"
         )

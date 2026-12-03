@@ -11,7 +11,6 @@ import pytest
 
 from hive_ide.agents import AgentResumeState
 from hive_ide.cli import main
-from hive_ide.config import configured_registry, load_config
 from hive_ide.conversation import ConversationGuard
 from hive_ide.drivers import (
     ConversationProbe,

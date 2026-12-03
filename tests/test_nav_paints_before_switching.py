@@ -12,7 +12,6 @@ and switches second. Then there is no stale frame to race.
 """
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 

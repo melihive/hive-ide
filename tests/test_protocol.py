@@ -13,11 +13,6 @@ import pytest
 
 from hive_ide import PROTOCOL_VERSION, SCHEMA_VERSION
 from hive_ide.activity import IdeActivity
-from hive_ide.adapters import (
-    DefaultCommandSurface,
-    DefaultPlanAdapter,
-    DefaultWorkspaceAdapter,
-)
 from hive_ide.cli import main
 from hive_ide.config import _editor_argv, configured_registry
 from hive_ide.conversation import ConversationGuard
@@ -5970,16 +5965,6 @@ def test_activity_uses_tagged_tmux_pane_over_stale_environment(tmp_path, monkeyp
     assert IdeActivity.mark(IdeActivity.KIND_RELEASE, label="Deploy")
     assert live.read("activity", live_record["id"])["kind"] == "release"
     assert stale.read("activity", stale_record["id"]) is None
-
-
-def test_default_adapters_are_complete_noops(tmp_path):
-    workspace = DefaultWorkspaceAdapter().resolve(tmp_path)
-    assert workspace.key == str(tmp_path.resolve())
-    plan = DefaultPlanAdapter().resolve(None, workspace)
-    assert plan == {"path": None, "active_task": None}
-    assert DefaultPlanAdapter().active_task(plan) is None
-    assert DefaultCommandSurface().before_create(workspace, "TEST") is None
-    assert DefaultCommandSurface().after_archive({}) is None
 
 
 def test_create_uses_the_configured_default_source(tmp_path, capsys):

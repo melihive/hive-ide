@@ -1204,25 +1204,6 @@ class Frame:
             if role and pane_id
         }
 
-    def _pane_indices(self, window_id: str) -> dict[int, str]:
-        result = self.tmux(
-            [
-                "list-panes",
-                "-t",
-                window_id,
-                "-F",
-                "#{pane_index}\t#{pane_id}",
-            ]
-        )
-        if result.returncode != 0:
-            return {}
-        rows: dict[int, str] = {}
-        for line in result.stdout.splitlines():
-            index, _, pane_id = line.partition("\t")
-            if index.isdigit() and pane_id:
-                rows[int(index)] = pane_id
-        return rows
-
     def _pane_rows(self, window_id: str) -> list[tuple[int, str, str]]:
         result = self.tmux(
             [
@@ -4617,7 +4598,7 @@ class Frame:
 
     def verify_user_config(self) -> list[str]:
         findings: list[str] = []
-        for path in (Path.home() / ".tmux.conf", Path.home() / ".config/tmux/tmux.conf"):
+        for path in (Path.home() / name for name in self.USER_CONFS):
             if not path.exists():
                 continue
             try:
