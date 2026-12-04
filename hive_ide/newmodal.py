@@ -190,21 +190,13 @@ class IdeNewModal:
         )
         if not repaired:
             return False, repair_out or "window build failed"
-        windows = subprocess.run(
-            [
-                "tmux",
-                "list-windows",
-                "-a",
-                "-F",
-                "#{window_id}\t#{@hive_ide_session_id}",
-            ],
-            capture_output=True,
-            text=True,
+        listing = TmuxCommand.query(
+            ["list-windows", "-a", "-F", "#{window_id}\t#{@hive_ide_session_id}"]
         )
         window_id = next(
             (
                 line.split("\t", 1)[0]
-                for line in windows.stdout.splitlines()
+                for line in (listing or "").splitlines()
                 if line.endswith(f"\t{session_id}")
             ),
             None,

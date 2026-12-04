@@ -22,6 +22,14 @@ control messages that answer in milliseconds or not at all, so the default
 matches the package's existing probe bound (``timeout=2``) rather than inventing
 a new number.
 
+The same bound belongs on the tmux calls that READ something back. A query
+is the half a reviewer caught after the first pass here: bounding only the
+fire-and-forget calls left `switch()`, the new-session modal and the popup
+sizer each asking tmux a question first, with no bound, so the hang simply moved
+one call earlier on the very same keystroke path. `query` answers `None` for
+"could not ask", which every caller already had an inert branch for, and keeps
+that distinct from an empty answer the server really gave.
+
 A popup is the deliberate exception: ``display-popup -E`` blocks for as long as
 the person keeps the popup open, so a bound on it would close their window
 mid-use. Those callers pass ``timeout=None`` explicitly, which reads as a
@@ -60,6 +68,33 @@ class TmuxCommand:
     @classmethod
     def argv(cls, args: Iterable[str], *, socket: str = "") -> list[str]:
         return [*cls.prefix(socket), *args]
+
+    @classmethod
+    def query(
+        cls,
+        args: Iterable[str],
+        *,
+        socket: str = "",
+        timeout: float | None = CONTROL_TIMEOUT,
+    ) -> str | None:
+        """Ask tmux something and return its stdout, or `None` if it could not.
+
+        `None` means the question was not answered — tmux missing, the server
+        unresponsive within `timeout`, or a non-zero exit. An empty STRING means
+        it answered with nothing, which is a different fact: a caller that reads
+        no windows must not also conclude "no windows" from a server it could
+        never reach.
+        """
+        try:
+            result = subprocess.run(
+                cls.argv(args, socket=socket),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return result.stdout if result.returncode == 0 else None
 
     @classmethod
     def fire(

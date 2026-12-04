@@ -122,23 +122,15 @@ class SidebarCommandRunner:
         return r.returncode == 0
 
     def window_id(self, session_id: str) -> str | None:
-        result = subprocess.run(
-            [
-                "tmux",
-                "list-windows",
-                "-a",
-                "-F",
-                "#{window_id}\t#{@hive_ide_session_id}",
-            ],
-            capture_output=True,
-            text=True,
+        listing = TmuxCommand.query(
+            ["list-windows", "-a", "-F", "#{window_id}\t#{@hive_ide_session_id}"]
         )
-        if result.returncode != 0:
+        if listing is None:
             return None
         return next(
             (
                 line.split("\t", 1)[0]
-                for line in result.stdout.splitlines()
+                for line in listing.splitlines()
                 if line.endswith(f"\t{session_id}")
             ),
             None,
@@ -198,12 +190,12 @@ class SidebarCommandRunner:
         target = self.window_id(session_id)
         if target is None:
             return
-        r = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", target, "#{window_zoomed_flag}"],
-            capture_output=True,
-            text=True,
+        # A server that never answers leaves the window as it is, which is the
+        # inert outcome: an unzoom nothing asked for is worse than no unzoom.
+        zoomed = TmuxCommand.query(
+            ["display-message", "-p", "-t", target, "#{window_zoomed_flag}"]
         )
-        if r.stdout.strip() == "1":
+        if (zoomed or "").strip() == "1":
             TmuxCommand.fire(["resize-pane", "-Z", "-t", target])
         TmuxCommand.fire(["select-pane", "-t", f"{target}.1"])
 
