@@ -4,6 +4,41 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.0.1] - 2026-12-04
+
+### Fixed
+
+- **A wedged tmux server can no longer hang a UI path.** Every tmux call made
+  from the sidebar, the new-session modal, the options modal and the popup
+  sizer now carries a two-second bound; none of them had one. A server that had
+  stopped answering froze the keystroke that reached it, with nothing on screen
+  to say why.
+
+  The two `display-popup -E` callers are deliberately left unbounded and say so
+  where they are made: a popup blocks for as long as the person keeps it open,
+  so a blanket bound would close a window mid-use.
+
+- **A tmux query that could not be answered is no longer read as an empty
+  answer.** The window lookup, the zoom probe and the client-size probe report
+  "could not ask" distinctly from "answered with nothing", so a lookup never
+  concludes that a session has no windows from a server it never reached. Each
+  caller's inert branch already existed; it is reachable now.
+
+- **`verify` reads the process table immediately before judging it.** The
+  conversation-holder and missing-agent checks previously received a snapshot
+  taken earlier in the command, before the per-session interpreter handshake and
+  the terminal probe had run. A driver that exited inside that window was
+  reported as holding a conversation it had already let go.
+
+### Changed
+
+- `verify` is internally thirteen named checks rather than one 286-line
+  function. Its payload, its `ok` computation and every finding it reports are
+  unchanged; what changed is that each check can be read, and tested, on its
+  own. Doing so revealed five checks that no test had ever exercised through
+  `verify` — the interpreter source handshake, user config findings, installed
+  hooks, the dead-socket inventory and orphaned servers — which are covered now.
+
 ## [4.0.0] - 2026-12-03
 
 ### Removed
