@@ -8,26 +8,26 @@ import sys
 
 from .layout import IdeLayout
 from .python_cmd import PythonCommand
+from .tmux_cmd import TmuxCommand
 
 #: Below this a popup has no room for a title, one row and a footer, so there is
 #: nothing to be gained by shrinking further.
 MIN_POPUP_ROWS = 6
 
 
-def _client_size(tmux: list[str]) -> tuple[int | None, int | None]:
+def _client_size(socket: str = "") -> tuple[int | None, int | None]:
     """The client's cells, in ONE call. `(None, None)` when it cannot be read.
 
     Height matters as much as width now: the popup is sized from what the modal
     needs, and "what it needs" is only useful next to what the screen has.
     """
-    result = subprocess.run(
-        [*tmux, "display-message", "-p", "#{client_width} #{client_height}"],
-        capture_output=True,
-        text=True,
+    reply = TmuxCommand.query(
+        ["display-message", "-p", "#{client_width} #{client_height}"],
+        socket=socket,
     )
-    if result.returncode != 0:
+    if reply is None:
         return None, None
-    parts = result.stdout.split()
+    parts = reply.split()
     if len(parts) != 2 or not all(p.isdigit() for p in parts):
         return None, None
     return int(parts[0]), int(parts[1])
@@ -121,10 +121,8 @@ def main(argv: list[str] | None = None) -> int:
         python=sys.executable,
     )
     width, height = sizes[args.kind]
-    tmux = ["tmux"]
-    if args.tmux_socket:
-        tmux.extend(["-L", args.tmux_socket])
-    width_cells, height_cells = _client_size(tmux)
+    tmux = TmuxCommand.prefix(args.tmux_socket)
+    width_cells, height_cells = _client_size(args.tmux_socket or "")
     # The SAME threshold the frame lays out by — a second copy of the number here
     # would be the drift `layout.py` exists to prevent, and this modal is sized on
     # one side of it while the columns are laid out on the other.
@@ -143,6 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     needed = _content_rows(args.kind, args, interior)
     if needed is not None and height_cells:
         height = str(max(MIN_POPUP_ROWS, min(needed + 2, height_cells)))
+    # Intentionally unbounded: this popup lives for as long as the person
+    # keeps it open, and it inherits the terminal rather than capturing it.
     result = subprocess.run(
         [*tmux, "display-popup", "-E", "-w", width, "-h", height, command]
     )

@@ -1816,12 +1816,30 @@ def cmd_activate(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
-    store, config = _context(args)
-    _refresh_workspace_sources(store)
-    registry = configured_registry(config)
-    sessions = store.list("sessions")
-    codex_isolation_findings = _codex_isolation_findings(sessions)
+# Only these findings fail `ok`. The inventory keys are deliberately absent -
+# `unmanaged_findings` (another workspace may legitimately share the socket),
+# `dead_sockets`, and the orphan keys (waste, not breakage) - and each says so
+# where it is computed. The list lives here rather than inside the expression so
+# that a new check has to decide, in one visible place, whether it can fail a
+# ship; a key named here that no check produces raises instead of silently
+# passing.
+_VERIFY_OK_FINDINGS = (
+    "source_errors",
+    "hook_findings",
+    "client_findings",
+    "holder_findings",
+    "agent_findings",
+    "half_built_findings",
+    "error_findings",
+    "incomplete",
+    "codex_isolation_findings",
+    "terminal_findings",
+    "frame_hook_findings",
+)
+
+
+def _verify_sources(sessions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Each session's recorded package version against what its interpreter answers."""
     source_errors = []
     for session in sessions:
         try:
@@ -1833,8 +1851,11 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
                 )
         except HiveIdeError as exc:
             source_errors.append(f"{session['name']}: {exc}")
-    frame = Frame(store)
-    config_findings = frame.verify_user_config()
+    return {"source_errors": source_errors}
+
+
+def _verify_frame_hooks(frame: Frame) -> dict[str, Any]:
+    """Whether the RUNNING server carries this version's hooks, bindings and options."""
     # A running server carries the hooks it STARTED with, so an upgraded package
     # and a stale frame look identical from everywhere else — which is exactly
     # how a released fix reached nobody on 2026-11-10. Empty when no frame is
@@ -1875,6 +1896,16 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         if bindings["stale"]
         else []
     )
+    return {
+        "frame_hooks_missing": stale_hooks,
+        "frame_bound_version": bindings["bound_version"],
+        "frame_key_binding_version": bindings["key_binding_version"],
+        "frame_hook_findings": frame_hook_findings,
+    }
+
+
+def _verify_clients(frame: Frame) -> dict[str, Any]:
+    """How many screens are attached, and whether exactly one of them sizes the frame."""
     # Several clients is normal: MIRRORING keeps every screen attached, one
     # controlling the frame's geometry and the rest watching it (see
     # `Frame.elect_controller`). What IS wrong is no controller or several —
@@ -1893,12 +1924,11 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         if clients and len(controllers) != 1
         else []
     )
-    # Two conditions that were completely invisible when they caused a visible
-    # freeze on 2026-10-13, and that nothing else reports.
-    # The holder check runs with no frame (see `_conversation_holders`), so the
-    # process table is read unconditionally. `unmanaged` and `agentless` still need
-    # a live server to observe.
-    process_rows = ConversationHolders.snapshot()
+    return {"clients": clients, "client_findings": client_findings}
+
+
+def _verify_unmanaged(frame: Frame) -> dict[str, Any]:
+    """Foreign tmux sessions sharing this frame's socket. Inventory, never a verdict."""
     unmanaged = frame.unmanaged_sessions() if frame.exists() else []
     now = time.time()
     unmanaged_findings = [
@@ -1915,6 +1945,35 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         f"it with `tmux -L {frame.socket} kill-session -t {s['name']}`."
         for s in unmanaged
     ]
+    return {
+        # Informational, and deliberately NOT part of `ok`: a frame does not own its
+        # socket by contract, so another workspace configured onto the same one is
+        # legitimate and must not fail this machine's verify.
+        "unmanaged_findings": unmanaged_findings,
+        "unmanaged_sessions": unmanaged,
+    }
+
+
+def _verify_conversation_processes(
+    frame: Frame, sessions: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Who else holds a session's conversation, and which agent panes hold no driver.
+
+    Both answers come from ONE reading of the process table, taken here rather
+    than passed in. Two reasons, and the second is why it is not a parameter:
+    reading it twice would let the two checks disagree about what was running,
+    and reading it early would judge a table taken before the checks that run
+    first - a subprocess per session for the source handshake, a `tput` fork for
+    the terminal, the frame probes - had finished. A driver that exits during
+    that window is reported as holding a conversation it has already let go
+    (Codex review of the split, 2026-12-04).
+    """
+    # Two conditions that were completely invisible when they caused a visible
+    # freeze on 2026-10-13, and that nothing else reports.
+    # The holder check runs with no frame (see `_conversation_holders`), so the
+    # process table is read unconditionally. `agentless` still needs a live
+    # server to observe.
+    process_rows = ConversationHolders.snapshot()
     held = _conversation_holders(frame, sessions, process_rows)
     agentless = _agentless_sessions(frame, sessions, process_rows) if process_rows else []
     # A check that could not run is not a check that passed. Without this, an
@@ -1941,15 +2000,29 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         "refused, this is the process to stop."
         for h in held
     ]
+    return {
+        "incomplete": incomplete,
+        "holder_findings": holder_findings,
+        "conversation_holders": held,
+        "agent_findings": agent_findings,
+        "agentless_sessions": agentless,
+    }
+
+
+def _verify_half_built(frame: Frame) -> dict[str, Any]:
+    """Windows left holding one untagged pane: a build that began and never finished."""
     # None means the scan could not run, which must reach `incomplete` rather than
     # read as an empty finding list (see `half_built_windows`).
     scanned_windows = frame.half_built_windows() if frame.exists() else []
     half_built = scanned_windows or []
-    if scanned_windows is None:
-        incomplete = incomplete + [
+    incomplete = (
+        [
             "could not list the frame's panes, so the half-built-window check did "
             "not run"
         ]
+        if scanned_windows is None
+        else []
+    )
     half_built_findings = [
         f"window {w['window']} ({w['name']!r}) holds one untagged pane: a build that "
         "began and never finished. Nothing maps a session to an untagged window, so "
@@ -1958,6 +2031,15 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         f"{w['window']}`."
         for w in half_built
     ]
+    return {
+        "incomplete": incomplete,
+        "half_built_findings": half_built_findings,
+        "half_built_windows": half_built,
+    }
+
+
+def _verify_dead_sockets(frame: Frame) -> dict[str, Any]:
+    """Leftover socket files beside this frame's. Inventory only."""
     # Inventory, not a verdict: a dead socket FILE is clutter, never a fault. It is
     # reported because the only thing that collects it runs on `open` and skips
     # anything under an hour old, so a question as ordinary as "is the suite
@@ -1967,6 +2049,11 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         dead_sockets = SocketReaper(Path(frame.socket_path()).parent).inventory()
     except Exception:
         dead_sockets = None          # could not look; not the same as none
+    return {"dead_sockets": dead_sockets}
+
+
+def _verify_terminal() -> dict[str, Any]:
+    """Whether tmux can drive this host's TERM at all."""
     # The terminal itself. Through the 2026-10-30 outage `verify` answered
     # `ok: true` while every single `open` failed on tmux refusing $TERM: it
     # inspected the frame thoroughly and never the one thing that was broken.
@@ -2003,10 +2090,29 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             )
         ]
     )
-    hook_findings = HookInstaller(
-        stable_python=args.stable_python,
-        selected_state_home=args.state_home,
-    ).verify()
+    return {
+        "terminal": current_term or "",
+        "terminal_probe": "available" if terminal.can_probe() else "unavailable",
+        "terminal_findings": terminal_findings,
+    }
+
+
+def _verify_installed_hooks(
+    stable_python: str | None, selected_state_home: str | None
+) -> dict[str, Any]:
+    """The hooks installed on DISK for this workspace, as opposed to a running frame's."""
+    return {
+        "hook_findings": HookInstaller(
+            stable_python=stable_python,
+            selected_state_home=selected_state_home,
+        ).verify()
+    }
+
+
+def _verify_open_errors(
+    store: StateStore, sessions: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The last recorded reason each session could not be opened."""
     # `open` records why each session could not be opened, and its own fatal
     # message used to send the reader here to "inspect the recorded session
     # errors" — which nothing in this CLI could read back. The store is the
@@ -2016,6 +2122,11 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         f"{error['summary']}: {error['detail']} ({error['recovery']})"
         for error in open_errors
     ]
+    return {"error_findings": error_findings, "open_errors": open_errors}
+
+
+def _verify_orphans() -> dict[str, Any]:
+    """tmux servers and keep-alive shells nothing owns any more. Reported, never killed."""
     # Orphaned servers: REPORTED here, never killed here. A server owns live panes
     # and a client that attached before its socket file was deleted is still
     # watching one, so the kill is `reap --apply` and a person decides. Only names
@@ -2041,62 +2152,57 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
             "are still forking twice a second. Clear them with `hive-ide reap --apply`."
         )
     return {
-        "ok": (
-            shutil.which("tmux") is not None
-            and not source_errors
-            and not hook_findings
-            and not client_findings
-            and not holder_findings
-            and not agent_findings
-            and not half_built_findings
-            and not error_findings
-            and not incomplete
-            and not codex_isolation_findings
-            and not terminal_findings
-            and not frame_hook_findings
-        ),
-        "protocol_version": PROTOCOL_VERSION,
-        "schema_version": SCHEMA_VERSION,
-        "package_version": __version__,
-        "tmux": shutil.which("tmux"),
-        "state_home": str(store.home),
-        "workspace_key": store.workspace_key,
-        "sessions": len(sessions),
-        "source_errors": source_errors,
-        "config_findings": config_findings,
-        "terminal": current_term or "",
-        "terminal_probe": "available" if terminal.can_probe() else "unavailable",
-        "terminal_findings": terminal_findings,
-        "hook_findings": hook_findings,
-        "frame_hooks_missing": stale_hooks,
-        "frame_bound_version": bindings["bound_version"],
-        "frame_key_binding_version": bindings["key_binding_version"],
-        "frame_hook_findings": frame_hook_findings,
-        "client_findings": client_findings,
-        "clients": clients,
-        # Informational, and deliberately NOT part of `ok`: a frame does not own its
-        # socket by contract, so another workspace configured onto the same one is
-        # legitimate and must not fail this machine's verify.
-        "unmanaged_findings": unmanaged_findings,
-        "unmanaged_sessions": unmanaged,
-        "incomplete": incomplete,
-        "holder_findings": holder_findings,
-        "conversation_holders": held,
-        "agent_findings": agent_findings,
-        "agentless_sessions": agentless,
-        "half_built_findings": half_built_findings,
-        "half_built_windows": half_built,
-        "error_findings": error_findings,
-        "open_errors": open_errors,
-        # Inventory only — see the comment where this is computed.
-        "dead_sockets": dead_sockets,
-        # Also inventory-only, and deliberately NOT part of `ok`: an orphan is
-        # waste, not breakage, and failing `ok` would turn every ship's verify
-        # red on a machine that happens to have one.
+        # Inventory-only, and deliberately NOT part of `ok`: an orphan is waste,
+        # not breakage, and failing `ok` would turn every ship's verify red on a
+        # machine that happens to have one.
         "orphan_findings": orphan_findings,
         "orphan_servers": orphan_servers,
         "orphan_shells": orphan_shells,
-        "codex_isolation_findings": codex_isolation_findings,
+    }
+
+
+def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
+    store, config = _context(args)
+    _refresh_workspace_sources(store)
+    registry = configured_registry(config)
+    sessions = store.list("sessions")
+    frame = Frame(store)
+    blocks = [
+        # First, as before the split: a malformed session record fails here rather
+        # than after every probe has run.
+        {"codex_isolation_findings": _codex_isolation_findings(sessions)},
+        _verify_sources(sessions),
+        {"config_findings": frame.verify_user_config()},
+        _verify_terminal(),
+        _verify_installed_hooks(args.stable_python, args.state_home),
+        _verify_frame_hooks(frame),
+        _verify_clients(frame),
+        _verify_unmanaged(frame),
+        _verify_conversation_processes(frame, sessions),
+        _verify_half_built(frame),
+        _verify_open_errors(store, sessions),
+        _verify_dead_sockets(frame),
+        _verify_orphans(),
+    ]
+    # A flat merge, with one exception: `incomplete` is the only key more than one
+    # check writes, because any of them can report that it could not run, so those
+    # lists are concatenated rather than the last one winning.
+    checks: dict[str, Any] = {"incomplete": []}
+    for block in blocks:
+        checks["incomplete"] = checks["incomplete"] + block.get("incomplete", [])
+        checks.update({k: v for k, v in block.items() if k != "incomplete"})
+    tmux = shutil.which("tmux")
+    return {
+        "ok": tmux is not None
+        and not any(checks[key] for key in _VERIFY_OK_FINDINGS),
+        "protocol_version": PROTOCOL_VERSION,
+        "schema_version": SCHEMA_VERSION,
+        "package_version": __version__,
+        "tmux": tmux,
+        "state_home": str(store.home),
+        "workspace_key": store.workspace_key,
+        "sessions": len(sessions),
+        **checks,
         "drivers": {
             driver_id: registry.get(driver_id).detect().__dict__
             for driver_id in registry.ids()
