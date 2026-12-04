@@ -1955,20 +1955,25 @@ def _verify_unmanaged(frame: Frame) -> dict[str, Any]:
 
 
 def _verify_conversation_processes(
-    frame: Frame,
-    sessions: list[dict[str, Any]],
-    process_rows: list[dict[str, Any]],
+    frame: Frame, sessions: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """Who else holds a session's conversation, and which agent panes hold no driver.
 
-    Both answers come from one reading of the process table, handed in so the two
-    checks cannot disagree about what was running.
+    Both answers come from ONE reading of the process table, taken here rather
+    than passed in. Two reasons, and the second is why it is not a parameter:
+    reading it twice would let the two checks disagree about what was running,
+    and reading it early would judge a table taken before the checks that run
+    first - a subprocess per session for the source handshake, a `tput` fork for
+    the terminal, the frame probes - had finished. A driver that exits during
+    that window is reported as holding a conversation it has already let go
+    (Codex review of the split, 2026-12-04).
     """
     # Two conditions that were completely invisible when they caused a visible
     # freeze on 2026-10-13, and that nothing else reports.
     # The holder check runs with no frame (see `_conversation_holders`), so the
-    # process table is read unconditionally by the caller. `agentless` still needs
-    # a live server to observe.
+    # process table is read unconditionally. `agentless` still needs a live
+    # server to observe.
+    process_rows = ConversationHolders.snapshot()
     held = _conversation_holders(frame, sessions, process_rows)
     agentless = _agentless_sessions(frame, sessions, process_rows) if process_rows else []
     # A check that could not run is not a check that passed. Without this, an
@@ -2159,13 +2164,13 @@ def _verify_orphans() -> dict[str, Any]:
 def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     store, config = _context(args)
     _refresh_workspace_sources(store)
+    registry = configured_registry(config)
     sessions = store.list("sessions")
     frame = Frame(store)
-    # Read ONCE and handed down: the holder and missing-agent checks both ask
-    # about the same process table, and reading it twice would let them disagree
-    # about what was running.
-    process_rows = ConversationHolders.snapshot()
     blocks = [
+        # First, as before the split: a malformed session record fails here rather
+        # than after every probe has run.
+        {"codex_isolation_findings": _codex_isolation_findings(sessions)},
         _verify_sources(sessions),
         {"config_findings": frame.verify_user_config()},
         _verify_terminal(),
@@ -2173,12 +2178,11 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         _verify_frame_hooks(frame),
         _verify_clients(frame),
         _verify_unmanaged(frame),
-        _verify_conversation_processes(frame, sessions, process_rows),
+        _verify_conversation_processes(frame, sessions),
         _verify_half_built(frame),
         _verify_open_errors(store, sessions),
         _verify_dead_sockets(frame),
         _verify_orphans(),
-        {"codex_isolation_findings": _codex_isolation_findings(sessions)},
     ]
     # A flat merge, with one exception: `incomplete` is the only key more than one
     # check writes, because any of them can report that it could not run, so those
@@ -2187,7 +2191,6 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     for block in blocks:
         checks["incomplete"] = checks["incomplete"] + block.get("incomplete", [])
         checks.update({k: v for k, v in block.items() if k != "incomplete"})
-    registry = configured_registry(config)
     tmux = shutil.which("tmux")
     return {
         "ok": tmux is not None

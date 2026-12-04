@@ -316,3 +316,41 @@ def test_an_orphaned_server_and_its_keepalive_shells_are_both_reported(monkeypat
     assert "4242" in result["orphan_findings"][0]
     assert "2h" in result["orphan_findings"][0]
     assert "3 sidebar keep-alive shell(s)" in result["orphan_findings"][1]
+
+
+def test_the_process_table_is_read_after_the_slow_checks_not_before_them(
+    tmp_path, monkeypatch
+):
+    """The table must be read immediately before it is judged, not at the top.
+
+    The first version of this split took one snapshot in `cmd_verify` and handed
+    it down, which moved the read ahead of everything slow that runs first: a
+    subprocess per session for the source handshake, a `tput` fork for the
+    terminal, the frame probes. A driver that exits during that window is
+    reported as holding a conversation it has already let go. Codex's review of
+    `79b7cd1` named it, and this is the regression test: the holder block reads
+    the table itself, so no caller can hand it a stale one.
+    """
+    from hive_ide import cli
+
+    (tmp_path / "workspace").mkdir()
+    order: list[str] = []
+    monkeypatch.setattr(cli, "_refresh_workspace_sources", lambda store: None)
+    monkeypatch.setattr(Frame, "verify_user_config", lambda self: [])
+    monkeypatch.setattr(Frame, "exists", lambda self: False)
+    monkeypatch.setattr(Frame, "attached_clients", lambda self: [])
+    monkeypatch.setattr(cli.HookInstaller, "verify", lambda self: [])
+    monkeypatch.setattr(
+        cli,
+        "_verify_sources",
+        lambda sessions: order.append("sources") or {"source_errors": []},
+    )
+    monkeypatch.setattr(
+        ConversationHolders,
+        "snapshot",
+        classmethod(lambda cls: order.append("snapshot") or [(1, 0, "init")]),
+    )
+
+    cli.cmd_verify(_verify_args(tmp_path))
+
+    assert order == ["sources", "snapshot"], order
