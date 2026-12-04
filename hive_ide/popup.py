@@ -8,6 +8,7 @@ import sys
 
 from .layout import IdeLayout
 from .python_cmd import PythonCommand
+from .tmux_cmd import TmuxCommand
 
 #: Below this a popup has no room for a title, one row and a footer, so there is
 #: nothing to be gained by shrinking further.
@@ -121,9 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         python=sys.executable,
     )
     width, height = sizes[args.kind]
-    tmux = ["tmux"]
-    if args.tmux_socket:
-        tmux.extend(["-L", args.tmux_socket])
+    tmux = TmuxCommand.prefix(args.tmux_socket)
     width_cells, height_cells = _client_size(tmux)
     # The SAME threshold the frame lays out by — a second copy of the number here
     # would be the drift `layout.py` exists to prevent, and this modal is sized on

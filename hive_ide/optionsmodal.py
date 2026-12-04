@@ -16,6 +16,7 @@ from . import modal_io
 from .agentmodal import IdeAgentModal
 from .newmodal import IdeNewModal
 from .python_cmd import PythonCommand
+from .tmux_cmd import CONTROL_TIMEOUT, TmuxCommand
 from .state_compat import StateIO
 
 try:
@@ -197,16 +198,23 @@ class IdeOptionsModal:
                 ],
                 python=sys.executable,
             )
-            tmux = ["tmux"]
-            if IdeNewModal._tmux_socket:
-                tmux.extend(["-L", IdeNewModal._tmux_socket])
             p = subprocess.run(
-                [*tmux, "run-shell", "-b", f"sleep 0.05; {command}"],
+                TmuxCommand.argv(
+                    ["run-shell", "-b", f"sleep 0.05; {command}"],
+                    socket=IdeNewModal._tmux_socket,
+                ),
                 capture_output=True,
                 text=True,
+                # Same unbounded-call fault the ten fire-and-forget copies had:
+                # this runs on the options popup's keystroke path, and `-b`
+                # backgrounds the command inside tmux, so only an unresponsive
+                # SERVER can keep it waiting — and then forever.
+                timeout=CONTROL_TIMEOUT,
             )
             return p.returncode == 0, ((p.stdout or "") + (p.stderr or "")).strip()
-        except OSError as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            # TimeoutExpired is a SubprocessError, NOT an OSError: catching only
+            # OSError here would let the new bound raise through a UI path.
             return False, str(exc)
 
     @staticmethod
@@ -230,17 +238,9 @@ class IdeOptionsModal:
             ],
             python=sys.executable,
         )
-        try:
-            tmux = ["tmux"]
-            if IdeNewModal._tmux_socket:
-                tmux.extend(["-L", IdeNewModal._tmux_socket])
-            return subprocess.run(
-                [*tmux, "run-shell", "-b", command],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode
-        except OSError:
-            return 1
+        return TmuxCommand.fire(
+            ["run-shell", "-b", command], socket=IdeNewModal._tmux_socket
+        )
 
     @staticmethod
     def _context(skill_dir: Path, argv: list[str]) -> tuple[str, str, dict] | None:

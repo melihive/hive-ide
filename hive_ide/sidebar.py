@@ -44,6 +44,7 @@ except ImportError:
 from .config import _sidebar_config
 from .layout import IdeLayout
 from .python_cmd import PythonCommand
+from .tmux_cmd import TmuxCommand
 from .sidebar_grid import SidebarGrid
 from .checkout_cache import CheckoutRefresher
 from .sidebar_plugins import SidebarProviderRegistry
@@ -173,19 +174,13 @@ class SidebarCommandRunner:
             target = self.window_id(session_id)
         if target is None:
             return False
-        window = subprocess.run(
-            ["tmux", "select-window", "-t", target],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        window = TmuxCommand.fire(["select-window", "-t", target])
+        pane = TmuxCommand.fire(
+            ["select-pane", "-t", f"{target}.0" if sleeping else f"{target}.1"]
         )
-        pane = subprocess.run(
-            ["tmux", "select-pane", "-t", f"{target}.0" if sleeping else f"{target}.1"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if window.returncode == 0 and pane.returncode == 0:
+        if window == 0 and pane == 0:
             self.wake_sidebar(target)
-        return window.returncode == 0 and pane.returncode == 0 and not sleeping
+        return window == 0 and pane == 0 and not sleeping
 
     @staticmethod
     def wake_sidebar(window_id: str) -> None:
@@ -197,11 +192,7 @@ class SidebarCommandRunner:
         that sidebar pane is harmless input: it marks the sidebar unfocused and forces a
         prompt redraw without stealing focus from the chat pane.
         """
-        subprocess.run(
-            ["tmux", "send-keys", "-t", f"{window_id}.0", "-l", "\x1b[O"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        TmuxCommand.fire(["send-keys", "-t", f"{window_id}.0", "-l", "\x1b[O"])
 
     def focus_agent(self, session_id: str) -> None:
         target = self.window_id(session_id)
@@ -213,16 +204,8 @@ class SidebarCommandRunner:
             text=True,
         )
         if r.stdout.strip() == "1":
-            subprocess.run(
-                ["tmux", "resize-pane", "-Z", "-t", target],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        subprocess.run(
-            ["tmux", "select-pane", "-t", f"{target}.1"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+            TmuxCommand.fire(["resize-pane", "-Z", "-t", target])
+        TmuxCommand.fire(["select-pane", "-t", f"{target}.1"])
 
     def resume(self, session_id: str) -> bool:
         """Resume an archived session, repair its window, and focus chat."""
@@ -886,10 +869,10 @@ class IdeSidebar:
             ],
             python=sys.executable,
         )
-        subprocess.run(
-            ["tmux", "display-popup", "-E", "-w", "52%", "-h", "42%",
-             command],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # timeout=None: a popup lives as long as the person keeps it open.
+        TmuxCommand.fire(
+            ["display-popup", "-E", "-w", "52%", "-h", "42%", command], timeout=None
+        )
 
     @staticmethod
     def _options_index(value: int) -> int | None:
@@ -913,19 +896,9 @@ class IdeSidebar:
             ],
             python=sys.executable,
         )
-        subprocess.run(
-            [
-                "tmux",
-                "display-popup",
-                "-E",
-                "-w",
-                "62%",
-                "-h",
-                "58%",
-                command,
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+        # timeout=None: a popup lives as long as the person keeps it open.
+        TmuxCommand.fire(
+            ["display-popup", "-E", "-w", "62%", "-h", "58%", command], timeout=None
         )
 
     @staticmethod

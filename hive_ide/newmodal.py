@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .python_cmd import PythonCommand
+from .tmux_cmd import TmuxCommand
 from .state_compat import StateIO
 
 try:                       # POSIX only (tmux is Unix); keep importable elsewhere
@@ -209,16 +210,8 @@ class IdeNewModal:
             None,
         )
         if window_id:
-            subprocess.run(
-                ["tmux", "select-window", "-t", window_id],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            subprocess.run(
-                ["tmux", "select-pane", "-t", f"{window_id}.1"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            TmuxCommand.fire(["select-window", "-t", window_id])
+            TmuxCommand.fire(["select-pane", "-t", f"{window_id}.1"])
         return True, ""
 
     @staticmethod
