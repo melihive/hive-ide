@@ -46,6 +46,13 @@ def test_two_checks_that_could_not_run_are_both_reported(tmp_path, monkeypatch):
     monkeypatch.setattr(Frame, "unmanaged_sessions", lambda self: [])
     # None is "could not scan", which is not an empty window list.
     monkeypatch.setattr(Frame, "half_built_windows", lambda self: None)
+    # Stubbed like every other check in this file: a frame environment this
+    # test did not set up is not what it is measuring.
+    monkeypatch.setattr(
+        Frame,
+        "foreign_frame_environment",
+        lambda self: {"findings": [], "unreadable": []},
+    )
     monkeypatch.setattr(ConversationHolders, "snapshot", classmethod(lambda cls: []))
     monkeypatch.setattr(cli.HookInstaller, "verify", lambda self: [])
 

@@ -245,6 +245,13 @@ def test_an_unmanaged_session_is_reported_but_does_not_fail_verify(tmp_path, mon
     monkeypatch.setattr(cli, "_conversation_holders", lambda frame, sessions, rows: [])
     monkeypatch.setattr(cli, "_agentless_sessions", lambda frame, sessions, rows: [])
     monkeypatch.setattr(cli.HookInstaller, "verify", lambda self: [])
+    # Stubbed like every other check in this file: a frame environment this
+    # test did not set up is not what it is measuring.
+    monkeypatch.setattr(
+        Frame,
+        "foreign_frame_environment",
+        lambda self: {"findings": [], "unreadable": []},
+    )
 
     result = cli.cmd_verify(_verify_args(tmp_path))
 
@@ -367,6 +374,13 @@ def test_verify_is_ok_when_none_of_the_three_conditions_is_present(tmp_path, mon
     monkeypatch.setattr(Frame, "half_built_windows", lambda self: [])
     monkeypatch.setattr(cli, "_conversation_holders", lambda frame, sessions, rows: [])
     monkeypatch.setattr(cli.HookInstaller, "verify", lambda self: [])
+    # Stubbed like every other check in this file: a frame environment this
+    # test did not set up is not what it is measuring.
+    monkeypatch.setattr(
+        Frame,
+        "foreign_frame_environment",
+        lambda self: {"findings": [], "unreadable": []},
+    )
 
     result = cli.cmd_verify(_verify_args(tmp_path))
 
