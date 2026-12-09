@@ -4,6 +4,36 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.0.2] - 2026-12-10
+
+### Fixed
+
+- **A frame launched inside another tmux no longer lends that server's pane id
+  to every job it spawns.** A frame started from inside another tmux session
+  inherited `TMUX` and `TMUX_PANE` into its own server environment, and tmux
+  hands that environment to every job it runs. tmux sets `TMUX` for a job
+  itself, but **not** `TMUX_PANE` — so each `display-popup` and `run-shell`
+  read the inherited id and the caller-identity check answered a confident
+  `True` about a pane the caller had never touched. Where that id happened to
+  name a real pane of the frame, both of `current_plan`'s repair branches stood
+  down and it fell through to a blocking terminal editor, which micro draws
+  through `/dev/tty` — so the plan opened as a modal over the frame instead of
+  in its plan pane. Every pane repair gated on a settled verdict was inert on
+  such a frame for as long as it ran. The frame now clears both names from the
+  server **and** session scopes, at server creation as well as at key-binding
+  time, so the paths that reach creation without binding (`repair` via
+  `ensure`, `wake` via `build`) are covered too.
+- **`hive-ide plan` no longer draws an editor into a terminal it does not
+  own.** A caller that is a job of this frame and claims no pane of it — which
+  is what a popup is — now gets a refusal naming the reason and a repair
+  command. A caller with its own terminal still gets its editor: the plan
+  pane's own shell after the viewer is quit, and an ordinary outer tmux, both
+  keep the behaviour they had.
+- **`verify` reports a frame carrying another tmux server's identity.** The
+  condition had been reporting green since the affected frame was launched,
+  which is what let it sit unnoticed; an environment it cannot read is now
+  reported as a skipped check rather than a pass.
+
 ## [4.0.1] - 2026-12-04
 
 ### Fixed
