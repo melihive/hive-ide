@@ -1835,6 +1835,7 @@ _VERIFY_OK_FINDINGS = (
     "codex_isolation_findings",
     "terminal_findings",
     "frame_hook_findings",
+    "frame_env_findings",
 )
 
 
@@ -1852,6 +1853,24 @@ def _verify_sources(sessions: list[dict[str, Any]]) -> dict[str, Any]:
         except HiveIdeError as exc:
             source_errors.append(f"{session['name']}: {exc}")
     return {"source_errors": source_errors}
+
+
+def _verify_frame_environment(frame: Frame) -> dict[str, Any]:
+    """Whether the running server carries another tmux server's identity."""
+    # The condition this reports disabled every pane repair on a Mac frame for
+    # six weeks while `verify` answered ok=true, because nothing asked. An
+    # unreadable environment is `incomplete`, never a pass: a server that cannot
+    # say what it carries has not said it carries nothing.
+    environment = frame.foreign_frame_environment()
+    if environment is None:
+        return {
+            "frame_env_findings": [],
+            "incomplete": ["frame environment (could not read the server's own)"],
+        }
+    return {
+        "frame_env_findings": environment["findings"],
+        "incomplete": environment["unreadable"],
+    }
 
 
 def _verify_frame_hooks(frame: Frame) -> dict[str, Any]:
@@ -2176,6 +2195,7 @@ def cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
         _verify_terminal(),
         _verify_installed_hooks(args.stable_python, args.state_home),
         _verify_frame_hooks(frame),
+        _verify_frame_environment(frame),
         _verify_clients(frame),
         _verify_unmanaged(frame),
         _verify_conversation_processes(frame, sessions),

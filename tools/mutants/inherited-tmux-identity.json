@@ -1,0 +1,118 @@
+{
+  "gate": "tests/test_inherited_tmux_identity.py",
+  "note": "A frame that inherited another tmux server's TMUX_PANE lends it to every job it spawns, so pane_is_caller answers True about a pane the caller never touched. Three surfaces: the clearing (and where it must NOT be done), the refusal that replaced a blocking editor on an unsettled verdict, and the verify check that reports the condition three-valued.",
+  "mutants": [
+    {
+      "name": "clearing-drops-the-pane-id",
+      "file": "hive_ide/frame.py",
+      "old": "    FRAME_ENV_UNSET = (\"NO_COLOR\", \"TMUX\", \"TMUX_PANE\")",
+      "new": "    FRAME_ENV_UNSET = (\"NO_COLOR\", \"TMUX\")",
+      "why": "the inherited pane id is the whole defect; dropping it from the list must not leave the suite green"
+    },
+    {
+      "name": "clearing-drops-everything",
+      "file": "hive_ide/frame.py",
+      "old": "    FRAME_ENV_UNSET = (\"NO_COLOR\", \"TMUX\", \"TMUX_PANE\")",
+      "new": "    FRAME_ENV_UNSET = (\"NO_COLOR\",)",
+      "why": "back to the shipped value, which is the state that produced the report"
+    },
+    {
+      "name": "clearing-goes-through-the-pane-prefix",
+      "file": "hive_ide/frame.py",
+      "old": "        for name in self.FRAME_ENV_UNSET:\n            self.tmux([\"set-environment\", \"-g\", \"-u\", name])",
+      "new": "        for name in self.INTERACTIVE_ENV_UNSET:\n            self.tmux([\"set-environment\", \"-g\", \"-u\", name])",
+      "why": "the two lists are deliberately different; normalizing from the pane list clears nothing"
+    },
+    {
+      "name": "pane-prefix-takes-the-frame-list",
+      "file": "hive_ide/frame.py",
+      "old": "        names = \" \".join(cls.INTERACTIVE_ENV_UNSET)",
+      "new": "        names = \" \".join(cls.FRAME_ENV_UNSET)",
+      "why": "the regression the split exists to prevent: unsetting TMUX inside every pane's own command"
+    },
+    {
+      "name": "unsettled-verdict-opens-the-editor-again",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.caller_server() is not False:",
+      "new": "        if self.caller_server() is None:",
+      "why": "the reported case is a verdict of True, not None; a None-only guard leaves it unfixed"
+    },
+    {
+      "name": "refusal-fires-for-the-outside-caller-too",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.caller_server() is not False:",
+      "new": "        if pane_id:",
+      "why": "a caller provably outside the frame keeps its terminal editor; refusing there removes working behaviour"
+    },
+    {
+      "name": "refusal-ignores-whether-a-plan-pane-exists",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.caller_server() is not False:",
+      "new": "        if pane_id and self.caller_server() is not False:",
+      "why": "the precondition is where this process's terminal came from, not whether a pane exists: requiring one leaves the same editor in the same popup for a session that has none"
+    },
+    {
+      "name": "unreadable-environment-reads-as-clean",
+      "file": "hive_ide/frame.py",
+      "old": "        result = self.tmux([\"show-environment\", \"-g\"])\n        if result.returncode != 0:\n            return None",
+      "new": "        result = self.tmux([\"show-environment\", \"-g\"])\n        if result.returncode != 0:\n            return {\"findings\": [], \"unreadable\": []}",
+      "why": "a server that cannot say what it carries has not said it carries nothing"
+    },
+    {
+      "name": "cleared-variable-counts-as-inherited",
+      "file": "hive_ide/frame.py",
+      "old": "            if not separator or not value:\n                continue",
+      "new": "            if not separator:\n                continue",
+      "why": "`show-environment` prints a removed name as `-NAME`; reading that as a finding reports the FIXED state as broken"
+    },
+    {
+      "name": "malformed-tmux-becomes-an-accusation",
+      "file": "hive_ide/frame.py",
+      "old": "                if verdict is False:",
+      "new": "                if verdict is not True:",
+      "why": "unreadable is not evidence of another server \u2014 three states, not two"
+    },
+    {
+      "name": "malformed-tmux-is-silently-dropped",
+      "file": "hive_ide/frame.py",
+      "old": "                elif verdict is None:\n                    unreadable.append(f\"TMUX={value} could not be read\")",
+      "new": "                elif verdict is None:\n                    pass",
+      "why": "a value that could not be judged must dent coverage rather than vanish"
+    },
+    {
+      "name": "finding-is-not-weighed-into-ok",
+      "file": "hive_ide/cli.py",
+      "old": "    \"frame_hook_findings\",\n    \"frame_env_findings\",\n)",
+      "new": "    \"frame_hook_findings\",\n)",
+      "why": "a finding nothing weighs into `ok` is a finding verify reports green, which is the condition this check exists to end"
+    },
+    {
+      "name": "verify-block-swallows-the-unreadable-case",
+      "file": "hive_ide/cli.py",
+      "old": "            \"incomplete\": [\"frame environment (could not read the server's own)\"],",
+      "new": "            \"incomplete\": [],",
+      "why": "an unreadable environment must be reported as a skipped check, never as a pass"
+    },
+    {
+      "name": "verify-never-runs-the-check",
+      "file": "hive_ide/cli.py",
+      "old": "        _verify_frame_environment(frame),\n",
+      "new": "",
+      "why": "the block must actually be in the list cmd_verify merges"
+    },
+    {
+      "name": "absence-reads-as-a-skipped-check",
+      "file": "hive_ide/frame.py",
+      "old": "        if not self.exists():\n            # No frame, no environment to carry.",
+      "new": "        if False:\n            # No frame, no environment to carry.",
+      "why": "a workspace with no frame has nothing to carry; reporting it as incomplete makes the field permanent noise"
+    },
+    {
+      "name": "absence-and-running-are-swapped",
+      "file": "hive_ide/frame.py",
+      "old": "        if not self.exists():\n            # No frame, no environment to carry.",
+      "new": "        if self.exists():\n            # No frame, no environment to carry.",
+      "why": "the running frame is exactly the one whose environment must be read"
+    }
+  ]
+}
