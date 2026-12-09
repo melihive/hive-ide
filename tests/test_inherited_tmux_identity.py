@@ -85,9 +85,29 @@ def test_normalizing_asks_tmux_to_drop_each_of_them(tmp_path, monkeypatch):
 
     for name in Frame.FRAME_ENV_UNSET:
         assert ["set-environment", "-g", "-u", name] in asked, name
+        # Both scopes: tmux overlays the session environment on the global one
+        # when it builds a job's environment, so clearing one is clearing half.
+        assert [
+            "set-environment", "-t", frame.target, "-u", name
+        ] in asked, name
 
 
 # -- the end-to-end, against a real second server ----------------------------------
+
+
+def _job_reader(probe, frame):
+    """Run `printenv TMUX_PANE` as a tmux JOB and read back what it saw."""
+    counter = iter(range(100))
+
+    def read() -> str | None:
+        name = f"job{next(counter)}"
+        frame.tmux(["run-shell", f"printenv TMUX_PANE > {probe}/{name}; true"])
+        _wait_for(
+            lambda: (probe / name).exists(), what=f"the job {name} to answer"
+        )
+        return (probe / name).read_text(encoding="utf-8").strip() or None
+
+    return read
 
 
 def _wait_for(predicate, *, what: str, seconds: float = 10.0) -> None:
@@ -135,10 +155,15 @@ def test_a_frame_started_inside_another_tmux_stops_lending_its_pane_id(tmp_path)
         _wait_for(frame.exists, what="the inner server to start")
 
         # 1. The inheritance is real and it is in the GLOBAL environment.
-        environment = frame.tmux(["show-environment", "-g"]).stdout
-        assert "TMUX_PANE=%" in environment, (
+        #    ONE NAME, never the whole environment: these servers inherit the
+        #    test runner's own, and a failure message that dumps it would put
+        #    whatever tokens CI holds into the log (Codex review, 2026-12-09).
+        carried = frame.tmux(
+            ["show-environment", "-g", "TMUX_PANE"]
+        ).stdout.strip()
+        assert carried.startswith("TMUX_PANE=%"), (
             "the inner server did not inherit a pane id, so this test is no "
-            f"longer reproducing the reported frame:\n{environment}"
+            f"longer reproducing the reported frame: {carried!r}"
         )
 
         # 2. A job on the inner server answers with the OUTER server's pane.
@@ -225,7 +250,10 @@ def test_a_popup_on_a_cleared_frame_is_read_as_a_popup(tmp_path):
 # -- what `current_plan` does when the verdict is not settled ----------------------
 
 
-def _plan_frame(tmp_path, monkeypatch, *, verdict, has_micro=False, server=True):
+def _plan_frame(
+    tmp_path, monkeypatch, *, verdict, has_micro=False, server=True,
+    caller_pane=None,
+):
     """A frame whose session has a plan pane holding no viewer."""
     frame = _frame(tmp_path)
     plan = tmp_path / "plan.md"
@@ -237,6 +265,10 @@ def _plan_frame(tmp_path, monkeypatch, *, verdict, has_micro=False, server=True)
     monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: verdict)
     monkeypatch.setattr(Frame, "_pane_has_micro", lambda self, pane: has_micro)
     monkeypatch.setattr(Frame, "caller_server", lambda self: server)
+    # A job on the frame claims no pane of it; that is what makes its terminal
+    # somebody else's. A caller WITH a pane owns its terminal and keeps the
+    # editor, which is the regression the review caught in the first version.
+    monkeypatch.setattr(Frame, "caller_pane", lambda self: caller_pane)
     monkeypatch.setattr(Frame, "_editor_argv", lambda self: ["micro"])
     monkeypatch.setattr("hive_ide.pane_lease.LeaseStore.live", lambda self, sid: None)
     monkeypatch.setattr("hive_ide.pane_lease.PaneLeases.check", lambda *a, **k: None)
@@ -329,40 +361,108 @@ def test_a_settled_verdict_still_respawns_the_pane(tmp_path, monkeypatch):
 # -- verify reports the condition --------------------------------------------------
 
 
-def _environment_frame(tmp_path, monkeypatch, stdout, *, returncode=0, running=True):
-    frame = _frame(tmp_path)
-    result = SimpleNamespace(returncode=returncode, stdout=stdout)
-    # `exists` is stubbed separately from the reply, because "no frame" and "the
-    # frame would not answer" are different states and this check reports them
-    # differently.
-    monkeypatch.setattr(Frame, "exists", lambda self: running)
-    monkeypatch.setattr(Frame, "tmux", lambda self, args, **kw: result)
-    return frame
+
+#: tmux's own answers, measured on 3.8 (`temp/scripts/probe-show-env-cases.sh`).
+ABSENT = object()      # "unknown variable: NAME" — never set, or cleared with -u
+GONE = object()        # no server, or no such session
+UNREADABLE = object()  # anything else: the frame would not answer
+
+
+def _env_frame(tmp_path, monkeypatch, *, server=None, session=None):
+    """A frame whose `show-environment` answers per NAME and per scope.
+
+    Per name because that is what the code asks now: reading the whole
+    environment and splitting it on newlines cannot tell a variable from the
+    second line of another variable's value.
+    """
+    scopes = {"server": server or {}, "session": session or {}}
+
+    def fake(self, args, **kw):
+        assert args[0] == "show-environment", args
+        scope = scopes["session" if args[1] == "-t" else "server"]
+        name = args[-1]
+        answer = scope.get(name, ABSENT)
+        if answer is ABSENT:
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr=f"unknown variable: {name}"
+            )
+        if answer is GONE:
+            return SimpleNamespace(
+                returncode=1, stdout="",
+                stderr="error connecting to /tmp/tmux-1000/gone (No such file)",
+            )
+        if answer is UNREADABLE:
+            return SimpleNamespace(
+                returncode=1, stdout="", stderr="permission denied"
+            )
+        return SimpleNamespace(returncode=0, stdout=f"{name}={answer}\n", stderr="")
+
+    monkeypatch.setattr(Frame, "tmux", fake)
+    return _frame(tmp_path)
+
+
+CLEAN = {"findings": [], "unreadable": []}
 
 
 def test_an_inherited_pane_id_is_a_finding(tmp_path, monkeypatch):
-    frame = _environment_frame(tmp_path, monkeypatch, "TMUX_PANE=%5\nEDITOR=micro\n")
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX_PANE": "%5"})
 
     report = frame.foreign_frame_environment()
 
     assert report is not None
     assert len(report["findings"]) == 1
     assert "%5" in report["findings"][0]
+    assert "server" in report["findings"][0]
     assert report["unreadable"] == []
 
 
-def test_a_cleared_variable_is_not_a_finding(tmp_path, monkeypatch):
-    """`show-environment` prints a removed name as `-NAME`, which is the fixed state."""
-    frame = _environment_frame(tmp_path, monkeypatch, "-TMUX_PANE\n-TMUX\n")
+def test_a_pane_id_in_the_SESSION_environment_is_a_finding_too(tmp_path, monkeypatch):
+    """The scope a global-only clear and a global-only check both miss.
+
+    Measured: with only the session value set, a `run-shell` still read it while
+    `show-environment -g` answered `unknown variable` — so checking one scope
+    would call the frame clean while every popup on it still claimed a pane.
+    """
+    frame = _env_frame(tmp_path, monkeypatch, session={"TMUX_PANE": "%77"})
 
     report = frame.foreign_frame_environment()
 
-    assert report == {"findings": [], "unreadable": []}
+    assert report is not None
+    assert len(report["findings"]) == 1
+    assert "%77" in report["findings"][0]
+    assert "session" in report["findings"][0]
+
+
+def test_a_value_carrying_a_newline_accuses_nobody(tmp_path, monkeypatch):
+    """tmux prints values verbatim, so a value can contain a whole fake line.
+
+    Reading the environment in bulk reported an inherited pane for this input.
+    Asking for one name at a time removes the parsing that made it possible.
+    """
+    frame = _env_frame(
+        tmp_path, monkeypatch, server={"EDITOR": "micro\nTMUX_PANE=%5"}
+    )
+
+    assert frame.foreign_frame_environment() == CLEAN
+
+
+def test_a_cleared_variable_is_not_a_finding(tmp_path, monkeypatch):
+    """`-u` and "never set" both answer `unknown variable`: the fixed state."""
+    frame = _env_frame(tmp_path, monkeypatch)
+
+    assert frame.foreign_frame_environment() == CLEAN
+
+
+def test_an_empty_value_is_not_an_inherited_pane(tmp_path, monkeypatch):
+    """`TMUX_PANE=` names no pane, so it is not evidence of one."""
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX_PANE": ""})
+
+    assert frame.foreign_frame_environment() == CLEAN
 
 
 def test_a_tmux_naming_another_server_is_a_finding(tmp_path, monkeypatch):
-    frame = _environment_frame(
-        tmp_path, monkeypatch, "TMUX=/tmp/tmux-1000/somewhere-else,1,0\n"
+    frame = _env_frame(
+        tmp_path, monkeypatch, server={"TMUX": "/tmp/tmux-1000/somewhere-else,1,0"}
     )
 
     report = frame.foreign_frame_environment()
@@ -374,20 +474,16 @@ def test_a_tmux_naming_another_server_is_a_finding(tmp_path, monkeypatch):
 
 def test_a_tmux_naming_this_server_is_fine(tmp_path, monkeypatch):
     frame = _frame(tmp_path)
-    stdout = f"TMUX={frame.socket_path()},1,0\n"
-    monkeypatch.setattr(Frame, "exists", lambda self: True)
-    monkeypatch.setattr(
-        Frame, "tmux", lambda self, args, **kw: SimpleNamespace(
-            returncode=0, stdout=stdout
-        )
-    )
+    own = f"{frame.socket_path()},1,0"
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX": own})
+    monkeypatch.setattr(Frame, "socket_path", lambda self: own.split(",")[0])
 
-    assert frame.foreign_frame_environment() == {"findings": [], "unreadable": []}
+    assert frame.foreign_frame_environment() == CLEAN
 
 
 def test_an_unreadable_tmux_dents_coverage_instead_of_accusing(tmp_path, monkeypatch):
     """A malformed value is not evidence of another server — three states, not two."""
-    frame = _environment_frame(tmp_path, monkeypatch, "TMUX=nonsense\n")
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX": "nonsense"})
 
     report = frame.foreign_frame_environment()
 
@@ -396,11 +492,20 @@ def test_an_unreadable_tmux_dents_coverage_instead_of_accusing(tmp_path, monkeyp
     assert len(report["unreadable"]) == 1
 
 
-def test_an_environment_that_cannot_be_read_is_not_a_clean_one(tmp_path, monkeypatch):
-    """A RUNNING frame that will not answer: unknown, and unknown is not clean."""
-    frame = _environment_frame(tmp_path, monkeypatch, "", returncode=1)
+def test_a_frame_that_will_not_answer_is_not_a_clean_one(tmp_path, monkeypatch):
+    """A RUNNING frame refusing the question: unknown, and unknown is not clean.
 
-    assert frame.foreign_frame_environment() is None
+    `exists()` cannot stand in for this — it maps EVERY non-zero `has-session`
+    to False, so a permission error there reads as "no frame" and the check
+    would go quiet on exactly the server it could not inspect.
+    """
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX_PANE": UNREADABLE})
+
+    report = frame.foreign_frame_environment()
+
+    assert report is not None
+    assert report["findings"] == []
+    assert report["unreadable"], "a frame that would not answer reported nothing"
 
 
 def test_no_frame_at_all_is_absence_rather_than_a_skipped_check(tmp_path, monkeypatch):
@@ -410,9 +515,23 @@ def test_no_frame_at_all_is_absence_rather_than_a_skipped_check(tmp_path, monkey
     that as a check that could not run would put a permanent `incomplete` on
     every such workspace, and a field that is always set is a field nobody reads.
     """
-    frame = _environment_frame(tmp_path, monkeypatch, "", returncode=1, running=False)
+    frame = _env_frame(tmp_path, monkeypatch, server={"TMUX_PANE": GONE})
 
-    assert frame.foreign_frame_environment() == {"findings": [], "unreadable": []}
+    assert frame.foreign_frame_environment() == CLEAN
+
+
+def test_a_missing_session_does_not_hide_the_server_scope(tmp_path, monkeypatch):
+    """"No such session" is absence of one scope, not of the frame."""
+    frame = _env_frame(
+        tmp_path, monkeypatch,
+        server={"TMUX_PANE": "%5"}, session={"TMUX_PANE": GONE},
+    )
+
+    report = frame.foreign_frame_environment()
+
+    assert report is not None
+    assert len(report["findings"]) == 1, report
+    assert "%5" in report["findings"][0]
 
 
 def test_verify_fails_on_the_finding_and_names_the_socket(tmp_path, monkeypatch):
@@ -442,17 +561,6 @@ def test_verify_reports_an_unreadable_environment_as_incomplete(tmp_path, monkey
     assert block["frame_env_findings"] == []
     assert len(block["incomplete"]) == 1
     assert "frame environment" in block["incomplete"][0]
-
-
-def test_an_empty_value_is_not_an_inherited_pane(tmp_path, monkeypatch):
-    """`TMUX_PANE=` names no pane, so it is not evidence of one.
-
-    Found by mutation: dropping the emptiness guard left the `-NAME` test green,
-    because that form carries no `=` at all and was caught by the other half.
-    """
-    frame = _environment_frame(tmp_path, monkeypatch, "TMUX_PANE=\nTMUX=\n")
-
-    assert frame.foreign_frame_environment() == {"findings": [], "unreadable": []}
 
 
 def test_a_session_with_no_plan_pane_refuses_inside_the_frame(tmp_path, monkeypatch):
@@ -516,3 +624,145 @@ def test_cmd_verify_actually_runs_the_frame_environment_check(tmp_path, monkeypa
 
     assert result["frame_env_findings"] == ["TMUX_PANE=%5 is inherited"]
     assert result["ok"] is False, "verify stayed green with a foreign pane id"
+
+
+# -- the callers the refusal must NOT take the editor away from --------------------
+
+
+def test_the_plan_panes_own_shell_still_opens_the_editor(tmp_path, monkeypatch):
+    """Quitting the viewer leaves a shell in that pane BY DESIGN.
+
+    `_plan_command` runs `<editor> <path>; exec "$SHELL"`, so a person who quits
+    micro is left at a prompt in the plan pane, and `hive-ide plan` there has
+    always reopened the file. That caller owns its terminal — it IS the pane —
+    and the first version of this guard took that away (Codex review).
+    """
+    frame, plan = _plan_frame(
+        tmp_path, monkeypatch, verdict=True, caller_pane="%5"
+    )
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, *a, **k: (
+            started.append(list(argv)), SimpleNamespace(returncode=0)
+        )[1],
+    )
+
+    frame.current_plan({"id": "s1"}, focus=True)
+
+    assert started == [["micro", "+12", str(plan)]], started
+
+
+def test_an_ordinary_outer_tmux_keeps_the_fallback(tmp_path, monkeypatch):
+    """Someone in their OWN tmux, not a Hive frame: `$TMUX` without our marker.
+
+    That reads as unknown rather than foreign, and refusing on unknown took the
+    editor from a caller sitting in a terminal of its own (Codex review).
+    """
+    frame, plan = _plan_frame(tmp_path, monkeypatch, verdict=None, server=None)
+    started: list[list[str]] = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, *a, **k: (
+            started.append(list(argv)), SimpleNamespace(returncode=0)
+        )[1],
+    )
+
+    frame.current_plan({"id": "s1"}, focus=True)
+
+    assert started == [["micro", "+12", str(plan)]], started
+
+
+def test_panes_that_could_not_be_read_are_not_called_absent(tmp_path, monkeypatch):
+    """`role_panes` returns None for "could not look", which `or {}` flattened.
+
+    The refusal may not tell the reader this session has no plan pane when all
+    it established is that it could not see one.
+    """
+    frame, _plan = _plan_frame(tmp_path, monkeypatch, verdict=None)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: None)
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **k: pytest.fail("the editor must not run")
+    )
+
+    with pytest.raises(CommandOutcome) as refusal:
+        frame.current_plan({"id": "s1"}, focus=True)
+
+    payload = refusal.value.payload
+    assert payload["panes_unknown"] is True
+    assert "could not be read" in payload["message"]
+    assert "has no plan pane" not in payload["message"]
+
+
+def test_building_a_frame_clears_what_its_server_was_born_with(tmp_path, monkeypatch):
+    """`bind_keys` is not on every path that creates a server.
+
+    `repair` reaches creation through `ensure` and `wake` through `build`, and
+    neither binds on the way (Codex review). Creation is the one moment they all
+    pass through, so the clearing has to happen there too.
+    """
+    frame = _frame(tmp_path)
+    cleared: list[bool] = []
+    monkeypatch.setattr(Frame, "exists", lambda self: False)
+    monkeypatch.setattr(Frame, "_environment", lambda self, record, role: [])
+    monkeypatch.setattr(Frame, "_sidebar_command", lambda self, record: ["sh"])
+    monkeypatch.setattr(
+        Frame, "_normalize_frame_environment", lambda self: cleared.append(True)
+    )
+    monkeypatch.setattr(
+        Frame,
+        "_finish_build",
+        lambda self, record, target, working_dir, **kw: {"window": target},
+    )
+    monkeypatch.setattr(
+        Frame,
+        "tmux",
+        lambda self, args, **kw: SimpleNamespace(
+            returncode=0, stdout="@1\n", stderr=""
+        ),
+    )
+    monkeypatch.setattr(Frame, "safe_working_dir", lambda self, record: str(tmp_path))
+    monkeypatch.setattr(
+        Frame, "_refresh_source_if_needed", lambda self, *a, **k: None
+    )
+
+    frame.build({"id": "s1", "name": "S", "working_dir": str(tmp_path)})
+
+    assert cleared, "a newly created server kept whatever terminal started it"
+
+
+@requires_tmux
+def test_a_session_scoped_pane_id_is_cleared_as_well(tmp_path):
+    """The scope a global-only clear leaves behind, on a real server.
+
+    Measured on tmux 3.8 (`temp/scripts/probe-show-env-cases.sh`): with only the
+    SESSION value set, a job still reads it while `show-environment -g` answers
+    `unknown variable`. So a global-only clear fixes nothing a popup can tell,
+    and a global-only check calls the frame clean while it does (Codex review).
+    """
+    frame = _frame(tmp_path)
+    probe = tmp_path / "probe"
+    probe.mkdir()
+    frame.tmux(
+        ["-f", "/dev/null", "new-session", "-d", "-s", frame.target, "sleep 120"]
+    )
+    try:
+        read = _job_reader(probe, frame)
+        frame.tmux(["set-environment", "-t", frame.target, "TMUX_PANE", "%77"])
+
+        assert read() == "%77", (
+            "the session scope no longer reaches a job, so this test is not "
+            "reproducing the mechanism it was written for"
+        )
+        # And the global scope is clean the whole time, which is what made this
+        # survivable: the check would have reported nothing.
+        assert frame._environment_value("TMUX_PANE")[0] == "absent"
+
+        frame._normalize_frame_environment()
+
+        assert read() is None, "a job still reads the session-scoped pane id"
+        assert frame.foreign_frame_environment() == CLEAN
+    finally:
+        frame.tmux(["kill-server"])

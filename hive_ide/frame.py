@@ -2211,7 +2211,11 @@ class Frame:
         PaneLeases(self).check(record["id"], force=force)
         path = self.plan_path(record)
         line = self.plan_focus_line(path) if focus else None
-        pane_id = (self.role_panes(record["id"]) or {}).get("plan")
+        # The None is kept: `role_panes` returns it for "could not look", which
+        # is not the same answer as "this session has no plan pane", and the
+        # refusal below must not claim the second when it only has the first.
+        roles = self.role_panes(record["id"])
+        pane_id = (roles or {}).get("plan")
         if pane_id:
             # Only where there IS a frame to bind. A plan opened outside the
             # frame falls through to a terminal editor and has no server of
@@ -2284,45 +2288,49 @@ class Frame:
                 "action": "respawned",
                 "say": f"Reopened the plan pane on {path}.",
             }
-        if self.caller_server() is not False:
-            # There IS a plan pane and neither branch could act on it: the viewer
-            # is gone (so there is nothing to steer) and the caller cannot prove
-            # it is not that pane (so a respawn might kill the pane it is reading
-            # from). What follows is a BLOCKING terminal editor in whatever
-            # terminal this process holds, and inside the frame that terminal
-            # belongs to someone — a `display-popup`, a `run-shell`, another
-            # pane. micro draws through `/dev/tty` rather than stdout, so it
-            # renders perfectly even when the caller captured both pipes: the
-            # reported symptom was the options modal's "plan pane" row painting
-            # the plan over the frame as a modal nobody asked for.
+        if self.caller_server() is True and not self.caller_pane():
+            # A caller ON this frame's server that claims no pane of it is a job
+            # — a `display-popup`, a `run-shell`, a hook. Its terminal is not its
+            # own: the popup belongs to whoever opened it. What follows is a
+            # BLOCKING editor in that terminal, and micro draws through
+            # `/dev/tty` rather than stdout, so it renders over the frame even
+            # when the caller captured both pipes. That is the reported symptom:
+            # the options modal's "plan pane" row painting the plan as a modal
+            # nobody asked for.
             #
-            # Unknown must do the INERT thing, and opening an editor on top of
-            # someone's screen is the opposite. The fallback below stays for the
-            # caller that is provably OUTSIDE this frame's server, which is the
-            # case it was written for.
+            # NARROW ON PURPOSE, and narrowed twice. Mutation said the first
+            # version was too tight (it also required a plan pane, leaving the
+            # same editor in the same popup for a session that has none). The
+            # review then said the second was too loose: `is not False` refused
+            # two callers that are entitled to the editor — someone typing
+            # `hive-ide plan` in the plan pane's own shell after quitting the
+            # viewer, which `current_plan` had always reopened, and someone in an
+            # ORDINARY outer tmux, whose `$TMUX` without our marker reads as
+            # unknown rather than foreign. Both have a terminal of their own.
             #
-            # Found by mutation: the first version of this guard also required a
-            # plan pane to exist, which left the SAME editor landing in the same
-            # popup for a session that has no plan pane at all. What makes the
-            # fallback unsafe is where this process's terminal came from, not
-            # whether a pane is there to repair.
+            # This guard does NOT catch the reported frame, and says so rather
+            # than implying otherwise: a server carrying an inherited
+            # `TMUX_PANE` hands the popup a pane id, so the popup does not
+            # "claim no pane" and reads as that pane. Clearing the inheritance is
+            # the fix for that; this is the general case — a job whose identity
+            # was never settled must not be handed someone else's screen.
             if pane_id:
-                refusal = (
-                    f"The plan pane {pane_id} holds no viewer, and this caller "
-                    "cannot establish that it is not that pane, so reopening it "
-                    "could kill the pane you are reading from. Nothing was "
-                    f"opened. Rebuild the window with `hive-ide repair "
-                    f"--session-id={record['id']}`, or open {path} from a "
-                    "terminal outside the frame."
+                detail = (
+                    f"the plan pane {pane_id} could not be reopened from here, "
+                    "because this caller's identity on the frame is unsettled "
+                    "and a respawn would kill whichever pane that turns out to be"
+                )
+            elif roles is None:
+                # Unknown, not absent. `role_panes` could not look.
+                detail = (
+                    "this session's panes could not be read, so there is no "
+                    "pane to open the plan in and no safe terminal to fall back on"
                 )
             else:
-                refusal = (
-                    "This session has no plan pane, and the only way left to show "
-                    "a plan is an editor in this caller's own terminal — which "
-                    "inside the frame belongs to a popup or another pane. Nothing "
-                    f"was opened. Rebuild the window with `hive-ide repair "
-                    f"--session-id={record['id']}`, or open {path} from a "
-                    "terminal outside the frame."
+                detail = (
+                    "this session has no plan pane, and the only way left to "
+                    "show a plan is an editor in a terminal this caller does "
+                    "not own"
                 )
             raise CommandOutcome(
                 {
@@ -2331,8 +2339,13 @@ class Frame:
                     "session_id": record["id"],
                     "plan": str(path),
                     "pane": pane_id,
+                    "panes_unknown": roles is None,
                     "caller_verdict": verdict,
-                    "message": refusal,
+                    "message": (
+                        f"Nothing was opened: {detail}. Rebuild the window with "
+                        f"`hive-ide repair --session-id={record['id']}`, or open "
+                        f"{path} from a terminal of your own."
+                    ),
                 },
                 2,
             )
@@ -3754,6 +3767,13 @@ class Frame:
         target = created.stdout.strip()
         if not target:
             raise HiveIdeError(f"tmux did not return an id for window {record['name']}.")
+        # A server is born carrying whatever terminal started it, and the clear
+        # in `bind_keys` does not run on every path that gets here: `repair`
+        # reaches this through `ensure`, and `wake` through `build`, both of
+        # which can create the server and return without binding (Codex review,
+        # 2026-12-09). Creation is the one moment every one of those paths
+        # passes through, so the inheritance is dropped here as well as there.
+        self._normalize_frame_environment()
         try:
             window = self._finish_build(
                 record, target, working_dir, no_driver=no_driver,
@@ -4145,8 +4165,19 @@ class Frame:
         self.tmux(["set-option", "-t", self.target, "set-titles-string", title])
 
     def _normalize_frame_environment(self) -> None:
+        """Clear both scopes, because a job reads them merged.
+
+        tmux overlays the SESSION environment on the global one when it builds a
+        job's environment — measured on 3.8 (`temp/scripts/probe-show-env-cases.sh`):
+        with only the session value set, a `run-shell` still read `%77` while
+        `show-environment -g` answered `unknown variable`. A global-only clear
+        leaves the defect and a global-only check calls it fixed (Codex review,
+        2026-12-09). The session call is harmless before the session exists; its
+        failure is ignored exactly as the global one's is.
+        """
         for name in self.FRAME_ENV_UNSET:
             self.tmux(["set-environment", "-g", "-u", name])
+            self.tmux(["set-environment", "-t", self.target, "-u", name])
 
     def foreign_frame_environment(self) -> dict[str, list[str]] | None:
         """Another tmux server's identity, carried in THIS server's global environment.
@@ -4163,41 +4194,84 @@ class Frame:
         -g -u` (see `FRAME_ENV_UNSET`) is what clears it, so a frame that was
         built before that shipped keeps reporting until it is rebuilt.
         """
-        if not self.exists():
-            # No frame, no environment to carry. That is ABSENCE — "nothing to
-            # say" — and reporting it as a check that could not run would put a
-            # permanent `incomplete` on every workspace with no frame open,
-            # which is the noise that teaches a reader to ignore the field.
-            return {"findings": [], "unreadable": []}
-        result = self.tmux(["show-environment", "-g"])
-        if result.returncode != 0:
-            return None
         findings: list[str] = []
         unreadable: list[str] = []
-        for line in result.stdout.splitlines():
-            name, separator, value = line.partition("=")
-            # `show-environment` prints a REMOVED variable as `-NAME`, with no
-            # `=`. That is the cleared state this check wants, not a finding.
-            if not separator or not value:
-                continue
-            if name == "TMUX_PANE":
-                # tmux sets `TMUX_PANE` per pane and never in the server's global
-                # environment, so any value here was inherited from the terminal
-                # the frame was launched in — and every job this server spawns
-                # reads it as the pane it is running in.
-                findings.append(
-                    f"TMUX_PANE={value} is inherited from outside this frame; "
-                    "every popup and run-shell on it claims to be that pane"
-                )
-            elif name == "TMUX":
-                verdict = self.names_this_server(value)
-                if verdict is False:
-                    findings.append(
-                        f"TMUX={value} names a different tmux server than this frame"
+        for scope, where in ((None, "server"), (self.target, "session")):
+            for name in ("TMUX_PANE", "TMUX"):
+                state, value = self._environment_value(name, target=scope)
+                if state == "gone":
+                    if scope is None:
+                        # No server, nothing to carry. ABSENCE — "nothing to
+                        # say" — and reporting it as a check that could not run
+                        # would put a permanent `incomplete` on every workspace
+                        # with no frame open, which is the noise that teaches a
+                        # reader to ignore the field.
+                        return {"findings": [], "unreadable": []}
+                    break  # the session is gone; the server was still readable
+                if state == "unreadable":
+                    unreadable.append(
+                        f"the frame's {where} environment would not say what "
+                        f"{name} is"
                     )
-                elif verdict is None:
-                    unreadable.append(f"TMUX={value} could not be read")
+                elif state == "present" and name == "TMUX_PANE":
+                    # tmux sets `TMUX_PANE` per PANE and never in a server or
+                    # session environment, so any value here was inherited from
+                    # the terminal the frame was launched in — and every job
+                    # this server spawns reads it as the pane it is running in.
+                    findings.append(
+                        f"TMUX_PANE={value} is in this frame's {where} "
+                        "environment, inherited from outside it; every popup "
+                        "and run-shell on the frame claims to be that pane"
+                    )
+                elif state == "present":
+                    verdict = self.names_this_server(value)
+                    if verdict is False:
+                        findings.append(
+                            f"TMUX={value} in this frame's {where} environment "
+                            "names a different tmux server"
+                        )
+                    elif verdict is None:
+                        unreadable.append(
+                            f"TMUX={value} in this frame's {where} environment "
+                            "could not be read"
+                        )
         return {"findings": findings, "unreadable": unreadable}
+
+    #: tmux's own words for each outcome of a one-name `show-environment`,
+    #: measured on 3.8 (`temp/scripts/probe-show-env-cases.sh`). A name that was
+    #: never set and one cleared with `-u` both answer `unknown variable`, so the
+    #: `-NAME` form never appears in a per-name query.
+    _ENV_ABSENT = "unknown variable"
+    _ENV_NO_FRAME = ("error connecting to", "no server running", "no such session")
+
+    def _environment_value(
+        self, name: str, *, target: str | None = None
+    ) -> tuple[str, str | None]:
+        """One variable's state: `present`, `absent`, `gone` or `unreadable`.
+
+        ONE NAME PER CALL, deliberately. Reading the whole environment and
+        splitting it into lines cannot be made safe: tmux prints values
+        verbatim, so a value containing a newline followed by `TMUX_PANE=%5`
+        produces a finding about a variable nobody set (Codex review,
+        2026-12-09). Asking for the name wanted takes the parsing away.
+        """
+        scope = ["-t", target] if target else ["-g"]
+        result = self.tmux(["show-environment", *scope, name])
+        if result.returncode == 0:
+            value = result.stdout.strip().partition("=")[2]
+            # `NAME=` is a variable set to nothing, which names no pane and no
+            # server: absent, not a finding.
+            return ("present", value) if value else ("absent", None)
+        error = (result.stderr or "").strip().lower()
+        if self._ENV_ABSENT in error:
+            return ("absent", None)
+        if any(phrase in error for phrase in self._ENV_NO_FRAME):
+            return ("gone", None)
+        # Anything else is a frame that would not answer. `exists()` cannot
+        # stand in for this: it maps EVERY non-zero `has-session` to False, so a
+        # permission error there reads as "no frame" and this check would go
+        # quiet on exactly the server it could not inspect.
+        return ("unreadable", None)
 
     def _normalize_status_rows(self) -> None:
         """Keep the dedicated IDE frame to its single window-status row."""

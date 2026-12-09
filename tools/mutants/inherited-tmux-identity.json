@@ -1,13 +1,13 @@
 {
   "gate": "tests/test_inherited_tmux_identity.py",
-  "note": "A frame that inherited another tmux server's TMUX_PANE lends it to every job it spawns, so pane_is_caller answers True about a pane the caller never touched. Three surfaces: the clearing (and where it must NOT be done), the refusal that replaced a blocking editor on an unsettled verdict, and the verify check that reports the condition three-valued.",
+  "note": "A frame that inherited another tmux server's TMUX_PANE lends it to every job it spawns, so pane_is_caller answers True about a pane the caller never touched. Covers the clearing (both scopes, and at creation as well as binding), where the clearing must NOT be done, the narrowed refusal and the two callers it must not take the editor from, and the per-name environment probe's four states.",
   "mutants": [
     {
       "name": "clearing-drops-the-pane-id",
       "file": "hive_ide/frame.py",
       "old": "    FRAME_ENV_UNSET = (\"NO_COLOR\", \"TMUX\", \"TMUX_PANE\")",
       "new": "    FRAME_ENV_UNSET = (\"NO_COLOR\", \"TMUX\")",
-      "why": "the inherited pane id is the whole defect; dropping it from the list must not leave the suite green"
+      "why": "the inherited pane id is the whole defect"
     },
     {
       "name": "clearing-drops-everything",
@@ -31,52 +31,115 @@
       "why": "the regression the split exists to prevent: unsetting TMUX inside every pane's own command"
     },
     {
-      "name": "unsettled-verdict-opens-the-editor-again",
+      "name": "clearing-skips-the-session-scope",
       "file": "hive_ide/frame.py",
-      "old": "        if self.caller_server() is not False:",
-      "new": "        if self.caller_server() is None:",
-      "why": "the reported case is a verdict of True, not None; a None-only guard leaves it unfixed"
+      "old": "            self.tmux([\"set-environment\", \"-t\", self.target, \"-u\", name])\n",
+      "new": "",
+      "why": "a job reads the session environment overlaid on the global one, so a global-only clear leaves the defect"
     },
     {
-      "name": "refusal-fires-for-the-outside-caller-too",
+      "name": "creation-does-not-clear",
       "file": "hive_ide/frame.py",
-      "old": "        if self.caller_server() is not False:",
-      "new": "        if pane_id:",
-      "why": "a caller provably outside the frame keeps its terminal editor; refusing there removes working behaviour"
+      "old": "        # passes through, so the inheritance is dropped here as well as there.\n        self._normalize_frame_environment()\n",
+      "new": "        # passes through, so the inheritance is dropped here as well as there.\n",
+      "why": "repair and wake create a server without binding, so creation must clear too"
     },
     {
-      "name": "refusal-ignores-whether-a-plan-pane-exists",
+      "name": "refusal-also-fires-for-a-pane-owner",
       "file": "hive_ide/frame.py",
-      "old": "        if self.caller_server() is not False:",
-      "new": "        if pane_id and self.caller_server() is not False:",
-      "why": "the precondition is where this process's terminal came from, not whether a pane exists: requiring one leaves the same editor in the same popup for a session that has none"
+      "old": "        if self.caller_server() is True and not self.caller_pane():",
+      "new": "        if self.caller_server() is True:",
+      "why": "the plan pane's own shell owns its terminal and has always reopened the file there"
     },
     {
-      "name": "unreadable-environment-reads-as-clean",
+      "name": "refusal-fires-on-an-unknown-server",
       "file": "hive_ide/frame.py",
-      "old": "        result = self.tmux([\"show-environment\", \"-g\"])\n        if result.returncode != 0:\n            return None",
-      "new": "        result = self.tmux([\"show-environment\", \"-g\"])\n        if result.returncode != 0:\n            return {\"findings\": [], \"unreadable\": []}",
-      "why": "a server that cannot say what it carries has not said it carries nothing"
+      "old": "        if self.caller_server() is True and not self.caller_pane():",
+      "new": "        if self.caller_server() is not False and not self.caller_pane():",
+      "why": "an ordinary outer tmux reads as unknown, and refusing there takes the editor from a caller with its own terminal"
     },
     {
-      "name": "cleared-variable-counts-as-inherited",
+      "name": "refusal-never-fires",
       "file": "hive_ide/frame.py",
-      "old": "            if not separator or not value:\n                continue",
-      "new": "            if not separator:\n                continue",
-      "why": "`show-environment` prints a removed name as `-NAME`; reading that as a finding reports the FIXED state as broken"
+      "old": "        if self.caller_server() is True and not self.caller_pane():",
+      "new": "        if self.caller_server() is False and not self.caller_pane():",
+      "why": "the guard has to catch the job case it was written for"
+    },
+    {
+      "name": "panes-unknown-collapses-to-absent",
+      "file": "hive_ide/frame.py",
+      "old": "            elif roles is None:",
+      "new": "            elif False:",
+      "why": "could not look is not the same answer as there is none"
+    },
+    {
+      "name": "roles-unknown-is-flattened-at-the-source",
+      "file": "hive_ide/frame.py",
+      "old": "        roles = self.role_panes(record[\"id\"])\n        pane_id = (roles or {}).get(\"plan\")",
+      "new": "        roles = self.role_panes(record[\"id\"]) or {}\n        pane_id = (roles or {}).get(\"plan\")",
+      "why": "flattening None into {} is exactly what lost the distinction"
+    },
+    {
+      "name": "empty-value-counts-as-present",
+      "file": "hive_ide/frame.py",
+      "old": "            return (\"present\", value) if value else (\"absent\", None)",
+      "new": "            return (\"present\", value)",
+      "why": "`NAME=` names no pane and no server"
+    },
+    {
+      "name": "absent-reads-as-unreadable",
+      "file": "hive_ide/frame.py",
+      "old": "        if self._ENV_ABSENT in error:\n            return (\"absent\", None)\n",
+      "new": "",
+      "why": "a cleared variable is the FIXED state and must not report as a skipped check"
+    },
+    {
+      "name": "no-frame-reads-as-unreadable",
+      "file": "hive_ide/frame.py",
+      "old": "        if any(phrase in error for phrase in self._ENV_NO_FRAME):\n            return (\"gone\", None)\n",
+      "new": "",
+      "why": "a workspace with no frame would carry a permanent incomplete"
+    },
+    {
+      "name": "unreadable-reads-as-absent",
+      "file": "hive_ide/frame.py",
+      "old": "        # Anything else is a frame that would not answer. `exists()` cannot",
+      "new": "        return (\"absent\", None)\n        # Anything else is a frame that would not answer. `exists()` cannot",
+      "why": "a frame that would not answer has not said it carries nothing"
+    },
+    {
+      "name": "session-scope-is-never-checked",
+      "file": "hive_ide/frame.py",
+      "old": "        for scope, where in ((None, \"server\"), (self.target, \"session\")):",
+      "new": "        for scope, where in ((None, \"server\"),):",
+      "why": "measured: a session-only value still reaches a job while the global scope reads clean"
+    },
+    {
+      "name": "a-missing-session-hides-the-server-finding",
+      "file": "hive_ide/frame.py",
+      "old": "                    break  # the session is gone; the server was still readable",
+      "new": "                    return {\"findings\": [], \"unreadable\": []}",
+      "why": "no such session is absence of one scope, not of the frame"
+    },
+    {
+      "name": "whole-environment-instead-of-one-name",
+      "file": "hive_ide/frame.py",
+      "old": "        result = self.tmux([\"show-environment\", *scope, name])",
+      "new": "        result = self.tmux([\"show-environment\", *scope])",
+      "why": "bulk reading is what let a value containing a newline fake a finding"
     },
     {
       "name": "malformed-tmux-becomes-an-accusation",
       "file": "hive_ide/frame.py",
-      "old": "                if verdict is False:",
-      "new": "                if verdict is not True:",
-      "why": "unreadable is not evidence of another server \u2014 three states, not two"
+      "old": "                    if verdict is False:",
+      "new": "                    if verdict is not True:",
+      "why": "unreadable is not evidence of another server"
     },
     {
       "name": "malformed-tmux-is-silently-dropped",
       "file": "hive_ide/frame.py",
-      "old": "                elif verdict is None:\n                    unreadable.append(f\"TMUX={value} could not be read\")",
-      "new": "                elif verdict is None:\n                    pass",
+      "old": "                    elif verdict is None:\n                        unreadable.append(",
+      "new": "                    elif False:\n                        unreadable.append(",
       "why": "a value that could not be judged must dent coverage rather than vanish"
     },
     {
@@ -84,14 +147,14 @@
       "file": "hive_ide/cli.py",
       "old": "    \"frame_hook_findings\",\n    \"frame_env_findings\",\n)",
       "new": "    \"frame_hook_findings\",\n)",
-      "why": "a finding nothing weighs into `ok` is a finding verify reports green, which is the condition this check exists to end"
+      "why": "a finding nothing weighs into `ok` is a finding verify reports green"
     },
     {
       "name": "verify-block-swallows-the-unreadable-case",
       "file": "hive_ide/cli.py",
       "old": "            \"incomplete\": [\"frame environment (could not read the server's own)\"],",
       "new": "            \"incomplete\": [],",
-      "why": "an unreadable environment must be reported as a skipped check, never as a pass"
+      "why": "an unreadable environment must be reported as a skipped check"
     },
     {
       "name": "verify-never-runs-the-check",
@@ -99,20 +162,6 @@
       "old": "        _verify_frame_environment(frame),\n",
       "new": "",
       "why": "the block must actually be in the list cmd_verify merges"
-    },
-    {
-      "name": "absence-reads-as-a-skipped-check",
-      "file": "hive_ide/frame.py",
-      "old": "        if not self.exists():\n            # No frame, no environment to carry.",
-      "new": "        if False:\n            # No frame, no environment to carry.",
-      "why": "a workspace with no frame has nothing to carry; reporting it as incomplete makes the field permanent noise"
-    },
-    {
-      "name": "absence-and-running-are-swapped",
-      "file": "hive_ide/frame.py",
-      "old": "        if not self.exists():\n            # No frame, no environment to carry.",
-      "new": "        if self.exists():\n            # No frame, no environment to carry.",
-      "why": "the running frame is exactly the one whose environment must be read"
     }
   ]
 }
