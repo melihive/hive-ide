@@ -1,6 +1,6 @@
 {
   "gate": "tests/test_focus_only_chat.py",
-  "note": "The options modal's `chat` row says it focuses the agent pane, and ran a command that falls through to launching a driver in the foreground whenever the caller's verdict says it IS that pane - inside display-popup, that is a driver starting in the popup. The second layer of the inherited-TMUX_PANE fix: the caller states its intent instead of the frame guessing from an identity it cannot settle. Covers the flag's effect on each branch, the launch that must still work, the three-state panes answer in the refusal, and the wiring from the modal's argv through the CLI to the frame.",
+  "note": "The options modal's `chat` row says it focuses the agent pane, and ran a command that falls through to launching a driver in the foreground whenever the caller's verdict says it IS that pane - inside display-popup, that is a driver starting in the popup. The second layer of the inherited-TMUX_PANE fix: the caller states its intent instead of the frame guessing from an identity it cannot settle. Covers the flag's effect on each branch, the launch that must still work, the three-state panes answer in the refusal, and the wiring from the modal's argv through the CLI to the frame. Round 2 after Codex: the respawn is gated on the flag rather than relied on to refuse itself, a refused selection is not reported as focus, and a focus-only request never reaches the CLI's launch preparation.",
   "mutants": [
     {
       "name": "focus-branch-ignores-the-flag",
@@ -52,24 +52,10 @@
       "why": "erases the could-not-look answer at the source, which is how the refusal learns to lie"
     },
     {
-      "name": "driverless-pane-refuses-everyone",
-      "file": "hive_ide/frame.py",
-      "old": "                    if launch:\n                        # Relaunching kills the pane's shell",
-      "new": "                    if True:\n                        # Relaunching kills the pane's shell",
-      "why": "sends a focus-only caller after a terminal it is not in, instead of focusing the pane it asked for"
-    },
-    {
-      "name": "driverless-pane-relaunches-for-everyone",
-      "file": "hive_ide/frame.py",
-      "old": "                    if launch:\n                        # Relaunching kills the pane's shell",
-      "new": "                    if False:\n                        # Relaunching kills the pane's shell",
-      "why": "swallows the warning the launching caller needs when its own location is unsettled"
-    },
-    {
       "name": "focus-only-also-wakes-the-session",
       "file": "hive_ide/frame.py",
-      "old": "                    self.tmux([\"select-pane\", \"-t\", pane_id])\n                    return {\n                        \"session_id\": record[\"id\"],\n                        \"driver\": driver.get(\"id\"),\n                        \"opened\": \"existing-agent-pane\",\n                        \"agent_running\": False,",
-      "new": "                    self.clear_sleep(record)\n                    self.tmux([\"select-pane\", \"-t\", pane_id])\n                    return {\n                        \"session_id\": record[\"id\"],\n                        \"driver\": driver.get(\"id\"),\n                        \"opened\": \"existing-agent-pane\",\n                        \"agent_running\": False,",
+      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "new": "                if not launch:\n                    self.clear_sleep(record)\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
       "why": "records an awake agent for a pane that holds a shell: the one thing this path deliberately does not do"
     },
     {
@@ -78,20 +64,6 @@
       "old": "                        \"agent_running\": False,",
       "new": "                        \"agent_running\": True,",
       "why": "the caller reads this to decide whether to tell the user to start one"
-    },
-    {
-      "name": "the-cli-ignores-the-flag",
-      "file": "hive_ide/cli.py",
-      "old": "    ).current_chat(record, launch=not args.focus_only)",
-      "new": "    ).current_chat(record, launch=True)",
-      "why": "the flag parses and goes nowhere, which is the shipped behaviour wearing a new option"
-    },
-    {
-      "name": "the-cli-inverts-the-flag",
-      "file": "hive_ide/cli.py",
-      "old": "    ).current_chat(record, launch=not args.focus_only)",
-      "new": "    ).current_chat(record, launch=args.focus_only)",
-      "why": "exactly backwards: the modal launches and the person in the pane is refused"
     },
     {
       "name": "the-modal-stops-asking-for-focus",
@@ -106,6 +78,41 @@
       "old": "                    *socket_args,\n                    \"--focus\",\n",
       "new": "                    *socket_args,\n                    \"--focus\",\n                    \"--focus-only\",\n",
       "why": "proves the negative assertion observes the plan row rather than passing by construction"
+    },
+    {
+      "name": "shell-branch-ignores-the-flag",
+      "file": "hive_ide/frame.py",
+      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "new": "                if False:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "why": "the first version's ordering: a focus-only caller reaches respawn_agent, which kills the pane's shell with -k and starts a driver in it"
+    },
+    {
+      "name": "shell-branch-refuses-every-launch",
+      "file": "hive_ide/frame.py",
+      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "new": "                if True:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "why": "costs the ordinary relaunch of a pane whose agent exited, which is what chat is for"
+    },
+    {
+      "name": "focus-ignores-a-failed-selection",
+      "file": "hive_ide/frame.py",
+      "old": "                    if focused.returncode != 0:",
+      "new": "                    if False:",
+      "why": "reports a focus that tmux refused, so the modal closes onto an unchanged screen"
+    },
+    {
+      "name": "cli-focus-only-still-prepares-a-launch",
+      "file": "hive_ide/cli.py",
+      "old": "    if args.focus_only:\n        # Everything below serves a LAUNCH",
+      "new": "    if False:\n        # Everything below serves a LAUNCH",
+      "why": "focusing a pane needs no executable on PATH and writes nothing; the launch preparation demands both"
+    },
+    {
+      "name": "cli-focus-only-launches-anyway",
+      "file": "hive_ide/cli.py",
+      "old": "        ).current_chat(record, launch=False)",
+      "new": "        ).current_chat(record, launch=True)",
+      "why": "the early return would hand the frame the opposite of what the caller asked for"
     }
   ]
 }

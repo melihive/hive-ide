@@ -24,7 +24,7 @@ import pytest
 from hive_ide import __version__
 from hive_ide.cli import build_parser
 from hive_ide.drivers import bundled_drivers
-from hive_ide.errors import CommandOutcome, UsageError
+from hive_ide.errors import CommandOutcome, HiveIdeError, UsageError
 from hive_ide.frame import Frame
 from hive_ide.newmodal import IdeNewModal
 from hive_ide.optionsmodal import IdeOptionsModal
@@ -239,22 +239,27 @@ def test_unreadable_panes_are_reported_as_unknown_not_as_absent(
 def test_a_driverless_pane_is_focused_and_reported_never_relaunched(
     store, monkeypatch, no_launch
 ):
-    """An idle shell pane the caller might be sitting in.
+    """An idle shell pane, with the ORDINARY popup verdict: not the caller.
 
-    `respawn_agent` refuses unless the pane is provably not the caller's, and on
-    a wrong `True` it refuses. The launching caller is told it may be inside the
-    pane; a focus-only caller is not, so it gets the focus it asked for and the
-    plain fact that no agent is running.
+    The first version of this test forced `True`, which makes `respawn_agent`
+    refuse on its own — so it passed while the real popup case, where the
+    verdict is correctly `False`, was still killing the pane's shell with
+    `respawn-pane -k` and starting a driver in it. Codex found that; `False` is
+    the verdict a cleared frame actually produces, so it is the one asserted.
     """
     record = _session(store)
     record["sleep"] = {"state": "sleeping"}
     store.write("sessions", record["id"], record)
     tmux = _Tmux(current="bash")
     monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
-    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: True)
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
     monkeypatch.setattr(Frame, "tmux", tmux)
 
     result = Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert not [c for c in tmux.calls if c[:1] == ["respawn-pane"]], (
+        "the focus row killed the pane's shell"
+    )
 
     assert result["agent_running"] is False
     assert result["opened"] == "existing-agent-pane"
@@ -291,6 +296,92 @@ def test_a_launching_caller_is_still_warned_when_it_may_be_in_the_pane(
     assert "may be running" in str(refusal.value)
     assert "from another pane" in str(refusal.value)
     assert no_launch == [], "it warned and launched anyway"
+
+
+
+def test_a_launching_caller_still_relaunches_an_idle_pane(
+    store, monkeypatch, no_launch
+):
+    """The other half of the same branch: `chat` meant as a launch still is one.
+
+    Gating the respawn on `launch` must not cost the ordinary relaunch of a
+    pane whose agent exited, which is what `chat` is for.
+    """
+    record = _session(store)
+    tmux = _Tmux(current="bash")
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
+    monkeypatch.setattr(Frame, "tmux", tmux)
+
+    result = Frame(store, socket="sock").current_chat(record)
+
+    assert result["opened"] == "agent-pane"
+    assert [c for c in tmux.calls if c[:1] == ["respawn-pane"]], tmux.calls
+
+
+def test_a_focus_that_tmux_refuses_is_not_reported_as_focused(
+    store, monkeypatch, no_launch
+):
+    """The pane closed between the listing and the selection.
+
+    The modal reads `ok` to decide whether to close itself, so a focus that
+    silently failed leaves the person looking at an unchanged screen.
+    """
+    record = _session(store)
+
+    class _Failing(_Tmux):
+        def __call__(self, args, **kwargs):
+            reply = super().__call__(args, **kwargs)
+            if args[:1] == ["select-pane"]:
+                return _Reply("", returncode=1)
+            return reply
+
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
+    monkeypatch.setattr(Frame, "tmux", _Failing(current="bash"))
+
+    with pytest.raises(HiveIdeError):
+        Frame(store, socket="sock").current_chat(record, launch=False)
+
+
+def test_focus_only_never_consults_the_driver_or_writes_the_record(
+    store, monkeypatch
+):
+    """Focusing needs no executable on PATH and changes nothing on disk.
+
+    The CLI's launch preparation refuses when the driver is missing from the
+    caller's own PATH and canonicalizes the stored launch argv under the lock.
+    From a popup that meant "focus the agent pane" failing because the driver
+    was not on the popup's PATH — and a read-only request rewriting the record.
+    Codex round 1.
+    """
+    from hive_ide import cli
+
+    record = _session(store)
+    before = store.find_session(record["id"])
+
+    def _no_registry(*a, **kw):
+        raise AssertionError("focus-only consulted the driver registry")
+
+    monkeypatch.setattr(cli, "configured_registry", _no_registry)
+    monkeypatch.setattr(
+        Frame, "current_chat", lambda self, rec, **kw: {"ok": True, "kwargs": kw}
+    )
+
+    args = build_parser().parse_args(
+        [
+            "--state-home",
+            str(store.home),
+            "--workspace-key",
+            str(store.workspace_key),
+            "chat",
+            f"--session-id={record['id']}",
+            "--focus-only",
+        ]
+    )
+
+    assert args.handler(args)["kwargs"] == {"launch": False}
+    assert store.find_session(record["id"]) == before, "a focus request wrote"
 
 
 # -- the flag is wired from the command line through to the frame ----------

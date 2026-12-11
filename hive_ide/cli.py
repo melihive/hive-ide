@@ -771,6 +771,21 @@ def cmd_plan_popup(args: argparse.Namespace) -> dict[str, Any]:
 def cmd_current_chat(args: argparse.Namespace) -> dict[str, Any]:
     store, record = _current_record(args)
     _, config = _context(args)
+    if args.focus_only:
+        # Everything below serves a LAUNCH: it refuses when the driver’s
+        # executable is missing from THIS caller’s PATH, and it canonicalizes
+        # the stored launch argv under the mutation lock. Focusing a pane needs
+        # no executable and writes nothing, so a focus-only request does neither.
+        #
+        # Found by Codex reviewing the first version, which passed the flag down
+        # but left these ahead of it: from the options modal’s popup, "focus the
+        # agent pane" failed whenever the driver was not on the popup’s PATH, and
+        # a request that only wanted to read the record rewrote it.
+        return Frame(
+            store,
+            socket=_socket(store, args.tmux_socket),
+            config_file=_config_file(args),
+        ).current_chat(record, launch=False)
     driver_record = record.get("driver") or {}
     driver_id = driver_record.get("id")
     if not driver_id:
@@ -845,7 +860,7 @@ def cmd_current_chat(args: argparse.Namespace) -> dict[str, Any]:
                 store.write("sessions", record["id"], fresh)
     return Frame(
         store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)
-    ).current_chat(record, launch=not args.focus_only)
+    ).current_chat(record, launch=True)
 
 
 def cmd_driver_rename(args: argparse.Namespace) -> dict[str, Any]:
