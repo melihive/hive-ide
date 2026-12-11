@@ -6973,7 +6973,15 @@ def test_marker_only_without_a_pane_id_stays_unknown(tmp_path, monkeypatch):
 
 def test_the_agent_pane_itself_is_still_recognised(tmp_path, monkeypatch):
     """The guard must keep working where it matters: a caller running IN the agent
-    pane must never have that pane killed under it."""
+    pane must never have that pane killed under it.
+
+    The affirmative answer is now corroborated against the kernel, and this frame
+    names a server that does not exist — so the kernel half is held at "agrees"
+    and what this asserts is the environment half: the claim is read as being
+    about this pane and no other. The corroboration has its own file,
+    `tests/test_claimed_pane_corroboration.py`, including the shape that a real
+    in-pane caller has and the shapes that refuse a claim.
+    """
     frame = _verdict_frame(tmp_path)
     _caller_env(
         monkeypatch,
@@ -6981,6 +6989,7 @@ def test_the_agent_pane_itself_is_still_recognised(tmp_path, monkeypatch):
         TMUX_PANE="%16",
         HIVE_IDE_TMUX_SOCKET="hive-ide-next-aaaa1111",
     )
+    monkeypatch.setattr(frame, "caller_in_pane", lambda _pane_id: True)
 
     assert frame.pane_is_caller("%16") is True
     assert frame.pane_is_caller("%15") is False

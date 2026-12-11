@@ -776,6 +776,11 @@ class Frame:
         """Is `pane_id` the pane this process runs in? Tri-state.
 
         Destructive pane helpers act only on an exact `False`.
+
+        The environment settles the negative answers; the affirmative one is
+        corroborated against the kernel by `caller_in_pane`, because a claimed
+        `$TMUX_PANE` can have been inherited from a terminal this process was
+        never in.
         """
         server = self.caller_server()
         if server is False:
@@ -815,7 +820,85 @@ class Frame:
             return False if self.caller_in_no_pane() is True else None
         if server is None or not pane:
             return None
-        return pane == pane_id
+        if pane != pane_id:
+            return False
+        # The claim matches this pane — and a claim is all it is. `$TMUX_PANE` is
+        # an ordinary environment variable, so the affirmative answer is the one
+        # place this function still believed the environment about a pane it
+        # could ask the kernel about. Corroborating it costs one
+        # `display-message` and a `ps` walk on a path that was about to refuse
+        # anyway: every destructive caller acts only on an exact `False`, so an
+        # uncorroborated claim degrading to `None` leaves them exactly where a
+        # `True` did.
+        return self.caller_in_pane(pane_id)
+
+    def caller_in_pane(self, pane_id: str) -> bool | None:
+        """Does the KERNEL place the caller in THIS pane? Tri-state.
+
+        `pane_is_caller` had one witness for its affirmative answer: `$TMUX_PANE`.
+        tmux does set that per pane, but it is an ordinary variable — a frame
+        launched inside another tmux inherits the OUTER terminal's value and hands
+        the same id to every job it starts, and when that id happens to name a
+        real pane of this server the guard answers `True` about a pane the caller
+        never touched. Clearing the inheritance removed the known source of a
+        wrong id; this removes the trust, so the next source does not reopen it.
+
+        The same two questions `caller_outside_panes` asks the kernel, narrowed to
+        one pane: is this pane's own process an ancestor of mine, and is this
+        pane's terminal one I am attached to. `True` needs one of them to hold.
+
+        `None` is everything unobserved, and it is the inert answer here — every
+        destructive helper requires an exact `False`:
+
+        - the pane would not describe itself, or not completely;
+        - the process table would not read (`caller_ancestry` is `None`);
+        - nothing in the ancestry has a controlling terminal, which is exactly
+          what a process that double-forked out of a pane looks like;
+        - the pane is DEAD. `remain-on-exit` keeps a pane reporting the tty tmux
+          has already closed, and the kernel is free to hand that `/dev/pts/N` to
+          the next pane that opens one (see `pane_tty`), so a match there proves
+          nothing. The pane's exited root process is no ancestor either, which
+          leaves a dead pane with no usable evidence rather than a cheap `False`.
+
+        `False` needs the positive reading: this pane described itself, the
+        ancestry was read in full, no ancestor is its process, none of our own
+        descriptors are on its terminal, and the terminal we DO have is some
+        other one. A caller attached elsewhere is not in this pane.
+        """
+        described = self.tmux(
+            [
+                "display-message",
+                "-p",
+                "-t",
+                pane_id,
+                "#{pane_dead}\t#{pane_pid}\t#{pane_tty}",
+            ]
+        )
+        if described.returncode != 0:
+            return None
+        fields = described.stdout.strip().split("\t")
+        if len(fields) != 3:
+            return None
+        dead, pid_field, pane_tty = (field.strip() for field in fields)
+        pane_pid = int(pid_field) if pid_field.isdigit() else None
+        pane_ttys = set() if dead == "1" else self._tty_names(pane_tty)
+        ancestry = self.caller_ancestry()
+        if ancestry is None:
+            return None
+        pids, tty = ancestry
+        if pane_pid is not None and pane_pid in pids:
+            return True
+        # Our own descriptors are not inheritable evidence, so they always count:
+        # a detached child keeps the pane's pty open while losing the pane from
+        # its ancestry, and a helper can hold it on stderr alone.
+        if pane_ttys and (self._own_tty_names() & pane_ttys):
+            return True
+        if pane_pid is None or not pane_ttys:
+            # Nothing was read that could place us outside this pane either.
+            return None
+        if tty is None:
+            return None
+        return bool(self._tty_names(tty) & pane_ttys)
 
     #: How far to walk the caller's ancestry before giving up. A process in a pane
     #: is a child of that pane's shell, usually within two or three hops; a long
