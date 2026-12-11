@@ -106,6 +106,8 @@ def test_options_modal_routes_common_actions(monkeypatch, tmp_path):
             "chat",
             "--session-id=session-id",
             "--tmux-socket=socket",
+            # The row focuses; it never launches a driver into the popup.
+            "--focus-only",
         ],
         [
             "--quiet",

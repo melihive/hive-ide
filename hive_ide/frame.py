@@ -2363,18 +2363,76 @@ class Frame:
             "action": "terminal",
         }
 
-    def current_chat(self, record: dict[str, Any]) -> dict[str, Any]:
+    def current_chat(
+        self, record: dict[str, Any], *, launch: bool = True
+    ) -> dict[str, Any]:
+        """Focus the session's agent pane, or start its driver here.
+
+        `launch=False` asks for the first only: focus what exists and refuse
+        rather than running a driver in this terminal. For a caller whose
+        terminal is not its own — the options modal's popup, a hook, any job.
+        """
         driver = record.get("driver") or {}
         argv = self._agent_argv(record)
         if not argv:
             raise UsageError("The session has no agent command to resume.")
-        pane_id = (self.role_panes(record["id"]) or {}).get("agent")
+        # The None is kept: `role_panes` returns it for "could not look", which
+        # is not the same answer as "this session has no agent pane", and the
+        # focus-only refusal below must not claim the second when it only has
+        # the first.
+        roles = self.role_panes(record["id"])
+        pane_id = (roles or {}).get("agent")
         verdict = self.pane_is_caller(pane_id) if pane_id else None
-        if pane_id and verdict is not True:
+        # `not launch` joins the verdict. A focus-only caller is never the agent
+        # pane itself, so a wrong `True` — which is what an unsettled pane id
+        # produces — must not route it past the pane and into the foreground
+        # launch at the bottom of this method.
+        if pane_id and (verdict is not True or not launch):
             current = self.tmux(
                 ["display-message", "-p", "-t", pane_id, "#{pane_current_command}"]
             ).stdout.strip()
             if self.is_shell_agent_pane(record, current):
+                # BEFORE the respawn, not after it. `respawn_agent` is a LAUNCH:
+                # `-k` kills whatever the pane holds and starts a driver in its
+                # place. A focus-only caller asked for neither, and the shell it
+                # would kill may be one the person is using.
+                #
+                # Codex's review caught this in the first version, which called
+                # `respawn_agent` first and consulted `launch` only afterwards.
+                # It looked harmless under the test above, because a forced
+                # `True` verdict makes `respawn_agent` refuse on its own — and
+                # that is exactly what hid it. In the ORDINARY popup case the
+                # verdict is correctly `False`, the refusal never fires, and the
+                # modal’s "focus the agent pane" was killing the pane’s shell
+                # and starting a driver in it.
+                #
+                # No `clear_sleep` on this path either: the two launching paths
+                # clear it because an agent is running when they return, and
+                # this one would be recording an agent that is not.
+                if not launch:
+                    focused = self.tmux(["select-pane", "-t", pane_id])
+                    if focused.returncode != 0:
+                        # The pane closed between the listing and here. The modal
+                        # reads `ok` to decide whether to close, so reporting a
+                        # focus that did not happen leaves the person looking at
+                        # an unchanged screen. (Codex round 1. The two launching
+                        # paths share this gap: those are pre-existing returns
+                        # with their own callers, left alone deliberately rather
+                        # than widened on the way past — the plan carries it.)
+                        raise HiveIdeError(
+                            focused.stderr.strip()
+                            or f"Could not focus the agent pane {pane_id}."
+                        )
+                    return {
+                        "session_id": record["id"],
+                        "driver": driver.get("id"),
+                        "opened": "existing-agent-pane",
+                        "agent_running": False,
+                        "say": (
+                            "The agent pane is focused, but no agent is running in "
+                            "it. Run `hive-ide chat` from that pane to start one."
+                        ),
+                    }
                 if not self.respawn_agent(record, pane_id):
                     # Relaunching kills the pane's shell, which may be this very
                     # terminal: the caller's location is not settled.
@@ -2401,6 +2459,44 @@ class Frame:
                 "driver": driver.get("id"),
                 "opened": "existing-agent-pane",
             }
+        if not launch:
+            # Everything below LAUNCHES a driver and waits on it in the
+            # foreground. The options modal's row advertises "focus the agent
+            # pane", and its runner captures both pipes inside a
+            # `display-popup`, so a driver started here starts IN the popup —
+            # Codex reproduced exactly that with the launch stubbed and read
+            # back `opened="terminal"`. By here there is no pane left to focus,
+            # so the honest answer is to open nothing and say why.
+            #
+            # Deliberately NOT a caller-identity test like `current_plan`'s.
+            # This fallback is legitimate work when a person runs `chat` in a
+            # driverless agent pane's own shell — which is what the frame tells
+            # them to do — and no identity check separates that person from a
+            # popup claiming their pane. What separates them is the caller's
+            # INTENT, which only the caller knows, so it is passed in rather
+            # than inferred.
+            raise CommandOutcome(
+                {
+                    "ok": False,
+                    "reason": "panes_unknown" if roles is None else "no_agent_pane",
+                    "session_id": record["id"],
+                    "driver": driver.get("id"),
+                    "panes_unknown": roles is None,
+                    "message": (
+                        "Nothing was opened: "
+                        + (
+                            "this session's panes could not be read, so there is "
+                            "no agent pane to focus"
+                            if roles is None
+                            else "this session has no agent pane to focus"
+                        )
+                        + ". Rebuild the window with `hive-ide repair "
+                        f"--session-id={record['id']}`, or run `hive-ide chat` "
+                        "from a terminal of your own to start the agent."
+                    ),
+                },
+                2,
+            )
         # Every other launch path goes through this check; this one did not, and
         # it is the path `chat` takes when there is no agent pane or when the
         # caller IS that pane. Running the recorded `--resume` argv there starts a

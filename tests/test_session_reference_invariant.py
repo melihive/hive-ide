@@ -293,6 +293,7 @@ def _chat_args(store, record):
         workspace_key=str(store.workspace_key),
         config=None,
         tmux_socket=None,
+        focus_only=False,
     )
 
 
@@ -320,7 +321,9 @@ def _stub_registry(monkeypatch, rendered):
         "configured_registry",
         lambda config: SimpleNamespace(get=lambda driver_id: _StubDriver()),
     )
-    monkeypatch.setattr(Frame, "current_chat", lambda self, rec: {"ok": True})
+    monkeypatch.setattr(
+        Frame, "current_chat", lambda self, rec, **kw: {"ok": True}
+    )
 
 
 def test_current_chat_renders_the_launchs_own_reference_not_the_sessions(
@@ -738,7 +741,9 @@ def test_chat_launches_the_record_it_read_under_the_lock(store, monkeypatch):
     _stub_registry(monkeypatch, rendered)
     launched: list[dict] = []
     monkeypatch.setattr(
-        Frame, "current_chat", lambda self, rec: launched.append(rec) or {"ok": True}
+        Frame,
+        "current_chat",
+        lambda self, rec, **kw: launched.append(rec) or {"ok": True},
     )
 
     real_lock = StateStore.mutation_lock
@@ -1037,7 +1042,9 @@ def test_chat_does_not_rebuild_another_programs_command(store, monkeypatch):
         "detect",
         lambda self: SimpleNamespace(available=True, detail=""),
     )
-    monkeypatch.setattr(Frame, "current_chat", lambda self, rec: {"ok": True})
+    monkeypatch.setattr(
+        Frame, "current_chat", lambda self, rec, **kw: {"ok": True}
+    )
 
     assert cli.cmd_current_chat(_chat_args(store, record)) == {"ok": True}
 
