@@ -1,0 +1,111 @@
+{
+  "gate": "tests/test_focus_only_chat.py",
+  "note": "The options modal's `chat` row says it focuses the agent pane, and ran a command that falls through to launching a driver in the foreground whenever the caller's verdict says it IS that pane - inside display-popup, that is a driver starting in the popup. The second layer of the inherited-TMUX_PANE fix: the caller states its intent instead of the frame guessing from an identity it cannot settle. Covers the flag's effect on each branch, the launch that must still work, the three-state panes answer in the refusal, and the wiring from the modal's argv through the CLI to the frame.",
+  "mutants": [
+    {
+      "name": "focus-branch-ignores-the-flag",
+      "file": "hive_ide/frame.py",
+      "old": "        if pane_id and (verdict is not True or not launch):",
+      "new": "        if pane_id and verdict is not True:",
+      "why": "the shipped condition: a wrong True sends the modal past the pane and into the foreground launch, which is the report"
+    },
+    {
+      "name": "focus-branch-only-honours-the-flag",
+      "file": "hive_ide/frame.py",
+      "old": "        if pane_id and (verdict is not True or not launch):",
+      "new": "        if pane_id and not launch:",
+      "why": "drops the ordinary verdict, so a launching caller with a live pane stops focusing it"
+    },
+    {
+      "name": "refusal-never-fires",
+      "file": "hive_ide/frame.py",
+      "old": "        if not launch:\n            # Everything below LAUNCHES a driver",
+      "new": "        if False:\n            # Everything below LAUNCHES a driver",
+      "why": "a focus-only caller with no pane falls through to the launch it asked not to have"
+    },
+    {
+      "name": "refusal-fires-for-everyone",
+      "file": "hive_ide/frame.py",
+      "old": "        if not launch:\n            # Everything below LAUNCHES a driver",
+      "new": "        if True:\n            # Everything below LAUNCHES a driver",
+      "why": "refuses the legitimate launch from a driverless agent pane's own shell, which the frame tells the user to run"
+    },
+    {
+      "name": "unknown-panes-read-as-absent",
+      "file": "hive_ide/frame.py",
+      "old": "                    \"reason\": \"panes_unknown\" if roles is None else \"no_agent_pane\",",
+      "new": "                    \"reason\": \"no_agent_pane\",",
+      "why": "unknown is not absent: tells the user they have no agent pane when nothing could be read"
+    },
+    {
+      "name": "unknown-flag-always-false",
+      "file": "hive_ide/frame.py",
+      "old": "                    \"driver\": driver.get(\"id\"),\n                    \"panes_unknown\": roles is None,",
+      "new": "                    \"driver\": driver.get(\"id\"),\n                    \"panes_unknown\": False,",
+      "why": "the machine-readable half of the same three-state answer"
+    },
+    {
+      "name": "roles-collapses-to-a-dict",
+      "file": "hive_ide/frame.py",
+      "old": "        roles = self.role_panes(record[\"id\"])\n        pane_id = (roles or {}).get(\"agent\")",
+      "new": "        roles = self.role_panes(record[\"id\"]) or {}\n        pane_id = (roles or {}).get(\"agent\")",
+      "why": "erases the could-not-look answer at the source, which is how the refusal learns to lie"
+    },
+    {
+      "name": "driverless-pane-refuses-everyone",
+      "file": "hive_ide/frame.py",
+      "old": "                    if launch:\n                        # Relaunching kills the pane's shell",
+      "new": "                    if True:\n                        # Relaunching kills the pane's shell",
+      "why": "sends a focus-only caller after a terminal it is not in, instead of focusing the pane it asked for"
+    },
+    {
+      "name": "driverless-pane-relaunches-for-everyone",
+      "file": "hive_ide/frame.py",
+      "old": "                    if launch:\n                        # Relaunching kills the pane's shell",
+      "new": "                    if False:\n                        # Relaunching kills the pane's shell",
+      "why": "swallows the warning the launching caller needs when its own location is unsettled"
+    },
+    {
+      "name": "focus-only-also-wakes-the-session",
+      "file": "hive_ide/frame.py",
+      "old": "                    self.tmux([\"select-pane\", \"-t\", pane_id])\n                    return {\n                        \"session_id\": record[\"id\"],\n                        \"driver\": driver.get(\"id\"),\n                        \"opened\": \"existing-agent-pane\",\n                        \"agent_running\": False,",
+      "new": "                    self.clear_sleep(record)\n                    self.tmux([\"select-pane\", \"-t\", pane_id])\n                    return {\n                        \"session_id\": record[\"id\"],\n                        \"driver\": driver.get(\"id\"),\n                        \"opened\": \"existing-agent-pane\",\n                        \"agent_running\": False,",
+      "why": "records an awake agent for a pane that holds a shell: the one thing this path deliberately does not do"
+    },
+    {
+      "name": "driverless-pane-claims-an-agent",
+      "file": "hive_ide/frame.py",
+      "old": "                        \"agent_running\": False,",
+      "new": "                        \"agent_running\": True,",
+      "why": "the caller reads this to decide whether to tell the user to start one"
+    },
+    {
+      "name": "the-cli-ignores-the-flag",
+      "file": "hive_ide/cli.py",
+      "old": "    ).current_chat(record, launch=not args.focus_only)",
+      "new": "    ).current_chat(record, launch=True)",
+      "why": "the flag parses and goes nowhere, which is the shipped behaviour wearing a new option"
+    },
+    {
+      "name": "the-cli-inverts-the-flag",
+      "file": "hive_ide/cli.py",
+      "old": "    ).current_chat(record, launch=not args.focus_only)",
+      "new": "    ).current_chat(record, launch=args.focus_only)",
+      "why": "exactly backwards: the modal launches and the person in the pane is refused"
+    },
+    {
+      "name": "the-modal-stops-asking-for-focus",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    \"--focus-only\",\n",
+      "new": "",
+      "why": "the row goes back to the command that started a driver in the popup"
+    },
+    {
+      "name": "the-plan-row-gains-the-flag",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    *socket_args,\n                    \"--focus\",\n",
+      "new": "                    *socket_args,\n                    \"--focus\",\n                    \"--focus-only\",\n",
+      "why": "proves the negative assertion observes the plan row rather than passing by construction"
+    }
+  ]
+}

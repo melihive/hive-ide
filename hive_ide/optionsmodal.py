@@ -91,7 +91,17 @@ class IdeOptionsModal:
         if action == "chat":
             return IdeNewModal._cli(
                 skill_dir,
-                ["--quiet", "chat", f"--session-id={session_id}", *socket_args],
+                [
+                    "--quiet",
+                    "chat",
+                    f"--session-id={session_id}",
+                    *socket_args,
+                    # This row focuses; it does not launch. `_cli` captures both
+                    # pipes and runs inside a popup, so a driver that started
+                    # here would start in the popup and hold it open for as long
+                    # as the agent lived.
+                    "--focus-only",
+                ],
             )
         if action == "plan":
             return IdeNewModal._cli(

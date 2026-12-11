@@ -908,7 +908,7 @@ def test_cli_current_chat_is_quiet_on_success(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         Frame,
         "current_chat",
-        lambda _self, session: {
+        lambda _self, session, **kwargs: {
             "session_id": session["id"],
             "opened": "existing-agent-pane",
         },

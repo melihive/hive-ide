@@ -843,7 +843,9 @@ def cmd_current_chat(args: argparse.Namespace) -> dict[str, Any]:
             ):
                 fresh["driver"] = canonical
                 store.write("sessions", record["id"], fresh)
-    return Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)).current_chat(record)
+    return Frame(
+        store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)
+    ).current_chat(record, launch=not args.focus_only)
 
 
 def cmd_driver_rename(args: argparse.Namespace) -> dict[str, Any]:
@@ -2420,6 +2422,15 @@ def build_parser() -> argparse.ArgumentParser:
     current_chat = command("chat")
     current_chat.add_argument("--session-id")
     current_chat.add_argument("--tmux-socket")
+    current_chat.add_argument(
+        "--focus-only",
+        action="store_true",
+        help=(
+            "Only focus the agent pane: refuse rather than starting a driver in"
+            " this terminal. For a caller whose terminal is not its own, such as"
+            " the options modal's popup."
+        ),
+    )
     current_chat.set_defaults(handler=cmd_current_chat)
 
     sleep = command("sleep")

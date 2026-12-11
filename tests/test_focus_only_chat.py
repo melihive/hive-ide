@@ -1,0 +1,325 @@
+"""The options modal's `chat` row focuses the agent pane; it never launches one.
+
+The row advertises "focus the agent pane". The action ran `cli chat`, and
+`current_chat` only takes its focus branch while the caller is *not* the agent
+pane: on a `True` verdict it falls through to running the recorded argv in the
+foreground. Inside `display-popup`, with both pipes captured by the modal's own
+runner, that is a driver starting in the popup and holding it for as long as the
+agent lives. Codex reproduced it with the launch stubbed and read back
+`opened="terminal"`.
+
+Clearing the inherited `TMUX_PANE` (the same change set's first layer) removes
+the known source of that wrong `True`. This is the second layer, and it does not
+rely on a verdict at all: the modal says what it wants. The fallback itself stays
+legitimate — a person in a driverless agent pane's own shell is told by the frame
+to run `hive-ide chat`, and that must still start the agent.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+
+import pytest
+
+from hive_ide import __version__
+from hive_ide.cli import build_parser
+from hive_ide.drivers import bundled_drivers
+from hive_ide.errors import CommandOutcome, UsageError
+from hive_ide.frame import Frame
+from hive_ide.newmodal import IdeNewModal
+from hive_ide.optionsmodal import IdeOptionsModal
+from hive_ide.store import StateStore
+
+
+def _source() -> dict:
+    return {"kind": "stable", "interpreter": os.sys.executable, "version": __version__}
+
+
+def _session(store, name="CHAT", *, driver_id="claude", reference="7b4fe520-chat"):
+    driver = bundled_drivers()[driver_id]
+    return store.create_session(
+        name=name,
+        working_dir=store.workspace_key,
+        source=_source(),
+        driver=driver.resolve(
+            name=name,
+            working_dir=str(store.workspace_key),
+            conversation_reference=reference,
+        ),
+    )
+
+
+@pytest.fixture
+def store(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    return StateStore(tmp_path / "state", workspace)
+
+
+class _Reply:
+    def __init__(self, stdout: str = "", returncode: int = 0):
+        self.stdout = stdout
+        self.returncode = returncode
+        self.stderr = ""
+
+
+class _Tmux:
+    """Records every tmux call and answers `pane_current_command`."""
+
+    def __init__(self, current: str = "claude"):
+        self.current = current
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args, **kwargs):
+        self.calls.append(list(args))
+        if "#{pane_current_command}" in args:
+            return _Reply(self.current)
+        return _Reply()
+
+    def focused(self) -> list[str]:
+        return [a[-1] for a in self.calls if a[:1] == ["select-pane"]]
+
+
+@pytest.fixture
+def no_launch(monkeypatch):
+    """Nothing in these tests may actually run a driver."""
+    launched: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        launched.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        Frame, "prepare_agent_launch", lambda self, rec, **kw: self.select_launch(rec)
+    )
+    return launched
+
+
+# -- the modal asks for focus, in the command it actually runs --------------
+
+
+def test_the_modal_chat_row_asks_the_cli_for_focus_only(monkeypatch, tmp_path):
+    """The flag is in the argv the row runs, not merely available to it."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        IdeNewModal,
+        "_cli",
+        staticmethod(lambda skill_dir, args: (seen.append(list(args)), (True, ""))[1]),
+    )
+
+    IdeOptionsModal._command(tmp_path, "sess-1", "chat")
+
+    assert seen, "the row ran no command"
+    assert "--focus-only" in seen[0]
+    assert "chat" in seen[0]
+
+
+def test_the_plan_row_is_left_alone(monkeypatch, tmp_path):
+    """Only `chat` gains the flag: `plan` has its own refusal inside the frame."""
+    seen: list[list[str]] = []
+    monkeypatch.setattr(
+        IdeNewModal,
+        "_cli",
+        staticmethod(lambda skill_dir, args: (seen.append(list(args)), (True, ""))[1]),
+    )
+
+    IdeOptionsModal._command(tmp_path, "sess-1", "plan")
+
+    assert "--focus-only" not in seen[0]
+
+
+# -- a wrong True no longer reaches the launch -----------------------------
+
+
+def test_a_caller_claiming_the_agent_pane_is_focused_not_launched(
+    store, monkeypatch, no_launch
+):
+    """The reported shape: the popup's verdict says it IS the agent pane.
+
+    Before this, `verdict is not True` sent it past the focus branch and the
+    recorded argv ran in the popup.
+    """
+    record = _session(store)
+    tmux = _Tmux(current="claude")
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: True)
+    monkeypatch.setattr(Frame, "tmux", tmux)
+
+    result = Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert result["opened"] == "existing-agent-pane"
+    assert tmux.focused() == ["%4"]
+    assert no_launch == [], "a driver was started for a caller that asked to focus"
+
+
+def test_an_intentional_chat_from_the_agent_pane_still_launches(
+    store, monkeypatch, no_launch
+):
+    """The legitimate fallback, unchanged — this is why the fix is a flag.
+
+    A person whose shell IS the agent pane runs `hive-ide chat` to start the
+    agent, which is what the frame tells them to do when the pane is driverless.
+    Refusing that would have broken the documented recovery.
+    """
+    record = _session(store)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: True)
+    monkeypatch.setattr(Frame, "tmux", _Tmux(current="claude"))
+
+    result = Frame(store, socket="sock").current_chat(record)
+
+    assert result["opened"] == "terminal"
+    assert no_launch, "the intentional launch was refused"
+    # Not `no_launch[0]`: the launch selection scans for conversation holders
+    # with `ps` before it runs anything.
+    assert any(argv[0] == "claude" for argv in no_launch), no_launch
+
+
+def test_an_ordinary_focus_is_untouched_by_the_flag(store, monkeypatch, no_launch):
+    """A settled "not the caller" verdict behaves the same either way."""
+    record = _session(store)
+    record["sleep"] = {"state": "sleeping"}
+    store.write("sessions", record["id"], record)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
+    monkeypatch.setattr(Frame, "tmux", _Tmux(current="claude"))
+
+    frame = Frame(store, socket="sock")
+    assert frame.current_chat(record, launch=False)["opened"] == "existing-agent-pane"
+    assert frame.current_chat(record)["opened"] == "existing-agent-pane"
+    assert no_launch == []
+    # A pane with a live agent in it is awake either way — the half the
+    # driverless path deliberately does not do.
+    assert store.find_session(record["id"]).get("sleep") is None
+
+
+# -- and where there is no pane, it refuses rather than opening anywhere ----
+
+
+def test_focus_only_refuses_when_the_session_has_no_agent_pane(
+    store, monkeypatch, no_launch
+):
+    record = _session(store)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {})
+    monkeypatch.setattr(Frame, "tmux", _Tmux())
+
+    with pytest.raises(CommandOutcome) as refusal:
+        Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert refusal.value.exit_code == 2
+    assert refusal.value.payload["reason"] == "no_agent_pane"
+    assert refusal.value.payload["panes_unknown"] is False
+    assert "no agent pane to focus" in refusal.value.payload["message"]
+    assert "hive-ide repair" in refusal.value.payload["message"]
+    assert no_launch == []
+
+
+def test_unreadable_panes_are_reported_as_unknown_not_as_absent(
+    store, monkeypatch, no_launch
+):
+    """`role_panes` returning None is "could not look", a third answer.
+
+    Reported as its own reason so the message does not tell someone their
+    session has no agent pane when the truth is that nothing could be read.
+    """
+    record = _session(store)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: None)
+    monkeypatch.setattr(Frame, "tmux", _Tmux())
+
+    with pytest.raises(CommandOutcome) as refusal:
+        Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert refusal.value.payload["reason"] == "panes_unknown"
+    assert refusal.value.payload["panes_unknown"] is True
+    assert "could not be read" in refusal.value.payload["message"]
+    assert no_launch == []
+
+
+def test_a_driverless_pane_is_focused_and_reported_never_relaunched(
+    store, monkeypatch, no_launch
+):
+    """An idle shell pane the caller might be sitting in.
+
+    `respawn_agent` refuses unless the pane is provably not the caller's, and on
+    a wrong `True` it refuses. The launching caller is told it may be inside the
+    pane; a focus-only caller is not, so it gets the focus it asked for and the
+    plain fact that no agent is running.
+    """
+    record = _session(store)
+    record["sleep"] = {"state": "sleeping"}
+    store.write("sessions", record["id"], record)
+    tmux = _Tmux(current="bash")
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: True)
+    monkeypatch.setattr(Frame, "tmux", tmux)
+
+    result = Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert result["agent_running"] is False
+    assert result["opened"] == "existing-agent-pane"
+    assert tmux.focused() == ["%4"]
+    assert no_launch == []
+    # Still asleep. The other two focus paths clear the flag because an agent
+    # is running when they return; this one would be recording an agent that
+    # is not. The contrast is asserted in `test_an_ordinary_focus_...`.
+    assert (store.find_session(record["id"]).get("sleep") or {}).get("state") == (
+        "sleeping"
+    )
+
+
+def test_a_launching_caller_is_still_warned_when_it_may_be_in_the_pane(
+    store, monkeypatch, no_launch
+):
+    """The pre-existing warning the focus-only branch now sits beside.
+
+    An UNSETTLED verdict with an idle shell pane: `respawn_agent` refuses to
+    kill a pane it cannot prove is not the caller's, and the launching caller is
+    told to run `chat` from somewhere else. Wrapping that raise in `if launch:`
+    is exactly the kind of edit that can silently drop it, and mutation said
+    nothing here observed it.
+    """
+    record = _session(store)
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    # Unknown, not False: tri-state, and only an exact False lets a respawn kill.
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: None)
+    monkeypatch.setattr(Frame, "tmux", _Tmux(current="bash"))
+
+    with pytest.raises(UsageError) as refusal:
+        Frame(store, socket="sock").current_chat(record)
+
+    assert "may be running" in str(refusal.value)
+    assert "from another pane" in str(refusal.value)
+    assert no_launch == [], "it warned and launched anyway"
+
+
+# -- the flag is wired from the command line through to the frame ----------
+
+
+def test_the_cli_flag_reaches_the_frame(store, monkeypatch, tmp_path):
+    record = _session(store, driver_id="term", reference=None)
+    seen: dict = {}
+    monkeypatch.setattr(
+        Frame,
+        "current_chat",
+        lambda self, rec, **kwargs: seen.setdefault("kwargs", kwargs) or {"ok": True},
+    )
+
+    base = [
+        "--state-home",
+        str(store.home),
+        "--workspace-key",
+        str(store.workspace_key),
+    ]
+    parser = build_parser()
+
+    args = parser.parse_args([*base, "chat", f"--session-id={record['id']}"])
+    args.handler(args)
+    assert seen["kwargs"] == {"launch": True}, "the default must still launch"
+
+    seen.clear()
+    args = parser.parse_args(
+        [*base, "chat", f"--session-id={record['id']}", "--focus-only"]
+    )
+    args.handler(args)
+    assert seen["kwargs"] == {"launch": False}
