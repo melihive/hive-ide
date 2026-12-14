@@ -55,15 +55,26 @@ def _wait_for(predicate, timeout: float | None = None):
 def editor(tmp_path):
     """A program really called `micro` that holds the terminal it was started in.
 
-    A SYMLINK to `sleep`, and neither a script nor a copy. The production code
-    matches on the executable name the kernel reports, so a `#!/bin/sh` wrapper
-    called micro would be read as `sh`; a copy of a system binary dies on macOS,
-    where the copy loses the signature and the kernel SIGKILLs it on exec
-    (measured on the fleet's Mac: a copied `/bin/sleep` returned -9, so no micro
-    ever appeared in the pane and the release runner's macOS legs failed on the
-    evidence rather than the behaviour). A symlink execs the signed original and
-    still reports the LINK's name - `/proc/<pid>/comm` on Linux and `ps -o comm=`
-    on Darwin both name the path that was invoked, measured on both.
+    A COPY of `sleep`, re-signed on macOS. Three stand-ins were tried against
+    the release runner's four legs before this one, and each failed in its own
+    platform's way (all measured 2026-12-14):
+
+    - a script called micro is read as `sh` or `python3` - the kernel reports
+      the INTERPRETER, and the production code matches the executable's name;
+    - a symlink to `sleep` keeps the system binary's signature, and both
+      `/proc/<pid>/comm` and `ps -o comm=` name the link - but tmux's
+      `#{pane_current_command}` resolves it and answered `sleep` on macOS, and
+      on Linux a `sleep` that is itself a multi-call binary refuses an argv[0]
+      it does not know;
+    - a plain copy runs on Linux but dies on macOS, where the copy loses its
+      code signature and the kernel SIGKILLs it on exec (the copy returned -9
+      and no micro ever reached the pane).
+
+    A copy re-signed ad hoc satisfies every reader: the file itself is named
+    micro, so tmux, `/proc` and `ps` all agree, and macOS will run it. The proof
+    below is part of the fixture rather than a comment - if some platform still
+    reports another name, these tests say so instead of failing deep inside a
+    pane.
 
     `sleep`, not `cat`: a program whose whole job is its standard input can end
     on an input event the test never meant to send, and the shell it is typed
@@ -77,11 +88,22 @@ def editor(tmp_path):
         pytest.skip("sleep is unavailable")
     binary = tmp_path / "bin" / "micro"
     binary.parent.mkdir(parents=True)
-    binary.symlink_to(source)
-    # The fixture states its own assumption: if this platform reports the
-    # target's name instead of the link's, every assertion below would be
-    # measuring the wrong process, and saying so is better than failing deep in
-    # a pane.
+    # `copy`, not `copy2`: copy2 also copies the metadata, and on macOS a system
+    # binary carries flags and extended attributes an ordinary user may not
+    # reproduce - the runner answered `PermissionError: [Errno 1] Operation not
+    # permitted`. The contents and the executable bit are the whole of what this
+    # needs.
+    shutil.copy(source, binary)
+    binary.chmod(0o755)
+    if sys.platform == "darwin":
+        if shutil.which("codesign") is None:
+            pytest.skip("codesign is unavailable; macOS will not run an unsigned copy")
+        signing = subprocess.run(
+            ["codesign", "-s", "-", "-f", str(binary)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if signing.returncode != 0:
+            pytest.skip(f"the stand-in editor could not be signed: {signing.stderr.strip()}")
     try:
         proof = subprocess.Popen([str(binary), "30"])
     except OSError as exc:                                  # noqa: BLE001
@@ -161,7 +183,8 @@ def _start_editor(frame, pane_id: str, editor) -> None:
         )
     frame.tmux(["send-keys", "-t", pane_id, f"{editor} 600", "Enter"])
     assert _wait_for(lambda: _current(frame, pane_id) == "micro"), (
-        f"micro never took the pane; it reads {_current(frame, pane_id)!r}"
+        f"micro never took the pane; it reads {_current(frame, pane_id)!r}. "
+        f"The pane said: {_content(frame, pane_id).strip()[-400:]!r}"
     )
 
 
