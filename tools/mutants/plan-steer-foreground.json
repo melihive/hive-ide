@@ -55,6 +55,12 @@
       "file": "hive_ide/frame.py",
       "old": "        if not candidates:\n            return False\n        # Only a KNOWN foreground group is evidence.",
       "new": "        if False:\n            return False\n        # Only a KNOWN foreground group is evidence."
+    },
+    {
+      "name": "a macOS zero foreground group is read as group zero",
+      "file": "hive_ide/frame.py",
+      "old": "        group = int(field)\n        return group if group > 0 else None",
+      "new": "        group = int(field)\n        return group if group != -1 else None"
     }
   ]
 }

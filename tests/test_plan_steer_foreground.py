@@ -354,3 +354,19 @@ def test_the_pane_s_own_command_settles_it_without_the_process_table(
 
     assert frame._pane_has_micro("%1") is True
     assert walked == [], "it walked the process table for an answer tmux gave it"
+
+
+def test_a_group_of_zero_is_no_foreground_group_either(monkeypatch):
+    """macOS spells "no controlling terminal" as 0, Linux as -1.
+
+    Measured on both on 2026-12-14: an ssh command with no tty reports `tpgid`
+    0 on Darwin and -1 on Linux. The guard is `> 0` so that neither is read as
+    a process group, and group 0 never matches a real candidate anyway.
+    """
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, " 0\n", ""),
+    )
+
+    assert Frame._pane_foreground_group(4242) is None

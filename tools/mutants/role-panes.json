@@ -23,14 +23,14 @@
     {
       "name": "a failed listing invents absence instead of falling back",
       "file": "hive_ide/frame.py",
-      "old": "        if result.returncode != 0:\n            window_id = self.windows().get(session_id)\n            if not window_id:\n                return {}\n            return self._role_panes_in_window(window_id)",
-      "new": "        if result.returncode != 0:\n            return {}"
+      "old": "            observed = self._windows_observed()\n            if observed is None:\n",
+      "new": "            return {}\n            if observed is None:\n"
     },
     {
       "name": "a failed listing invents unknown instead of falling back",
       "file": "hive_ide/frame.py",
-      "old": "        if result.returncode != 0:\n            window_id = self.windows().get(session_id)\n            if not window_id:\n                return {}\n            return self._role_panes_in_window(window_id)",
-      "new": "        if result.returncode != 0:\n            return None"
+      "old": "            observed = self._windows_observed()\n            if observed is None:\n",
+      "new": "            return None\n            if observed is None:\n"
     },
     {
       "name": "the fallback reports absence for a window it did find",

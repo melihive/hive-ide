@@ -46,18 +46,58 @@ def test_the_chat_row_no_longer_suppresses_the_cli_output(monkeypatch, tmp_path)
 
 
 def test_every_other_row_stays_quiet(monkeypatch, tmp_path):
-    """The change is one row's. A silent success stays silent everywhere else."""
+    """The change is one row's. A silent success stays silent everywhere else.
+
+    EVERY other action, read off `_command` itself rather than a list of four
+    that happened to come to mind: cross-model review pointed out that a
+    hand-picked subset lets `--quiet` fall off `plan-modal`, `scratchpad`,
+    `rename` or `plan-clear` without failing anything. A row added later is
+    covered the moment it is dispatched.
+    """
     seen: list[list[str]] = []
     monkeypatch.setattr(
         "hive_ide.optionsmodal.IdeNewModal._cli",
         staticmethod(lambda skill_dir, args: (seen.append(list(args)), (True, ""))[1]),
     )
+    monkeypatch.setattr(
+        "hive_ide.optionsmodal.IdeOptionsModal._background_cli",
+        staticmethod(lambda skill_dir, args: (seen.append(list(args)), (True, ""))[1]),
+    )
     monkeypatch.setattr("hive_ide.optionsmodal.IdeNewModal._tmux_socket", "socket")
 
-    for action in ("plan", "repair", "sleep", "archive"):
-        IdeOptionsModal._command(tmp_path, "sess-1", action)
+    dispatched = _dispatched_actions()
+    assert "chat" in dispatched, "the one row this test exempts is gone"
+    for action in dispatched - {"chat"}:
+        IdeOptionsModal._command(tmp_path, "sess-1", action, name="NEW NAME")
 
+    assert len(seen) == len(dispatched) - 1, (sorted(dispatched), seen)
     assert all(args[0] == "--quiet" for args in seen), seen
+
+
+def _dispatched_actions() -> set[str]:
+    """Every action `_command` branches on, read from its source.
+
+    A test that lists them by hand goes stale the first time a row is added,
+    and silently: the row it forgot is the one with the bug.
+    """
+    import ast
+    import inspect
+    import textwrap
+
+    tree = ast.parse(textwrap.dedent(inspect.getsource(IdeOptionsModal._command)))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Compare)
+            and isinstance(node.left, ast.Name)
+            and node.left.id == "action"
+            and len(node.comparators) == 1
+            and isinstance(node.comparators[0], ast.Constant)
+            and isinstance(node.comparators[0].value, str)
+        ):
+            found.add(node.comparators[0].value)
+    assert found, "no dispatched actions were found; the parse is wrong"
+    return found
 
 
 def test_a_successful_row_with_a_message_shows_it(capsys):

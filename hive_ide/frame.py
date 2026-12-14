@@ -2126,8 +2126,10 @@ class Frame:
 
         `ps`, not `/proc`, for the same reason `caller_ancestry` uses it: this
         package runs on macOS. `None` is UNKNOWN - ps refusing, and a process
-        with no controlling terminal (`tpgid` of -1), are both answers this must
-        not read as a group number.
+        with no controlling terminal, are both answers this must not read as a
+        group number. The second is spelled differently per platform, which is
+        why the guard is `> 0` and not `!= -1`: Linux reports `-1`, and macOS
+        reports `0` (measured on both, 2026-12-14).
         """
         try:
             out = subprocess.run(
@@ -2149,6 +2151,13 @@ class Frame:
         A pid missing from the answer is simply absent from the mapping: it
         exited between the walk and here, which the caller reads as "not the
         foreground group" - the same as any other process that is not it.
+
+        The comma form (`-o pid=,pgid=`) is deliberate and matches the rest of
+        the package. Cross-model review called it a BSD trap - that an empty
+        header swallows the rest of the argument, so macOS would return one
+        column and this would answer `{}` for every process. Measured on the
+        fleet's Mac instead of taken on faith: Darwin's `ps` prints both columns
+        for the comma form exactly as GNU does. Rejected on the measurement.
         """
         if not pids:
             return {}

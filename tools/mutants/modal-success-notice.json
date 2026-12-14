@@ -49,6 +49,18 @@
       "file": "hive_ide/cli.py",
       "old": "QUIET_SUCCESS_COMMANDS = frozenset(\n    {\n        \"chat\",",
       "new": "QUIET_SUCCESS_COMMANDS = frozenset(\n    {"
+    },
+    {
+      "name": "a row other than chat stops suppressing its output",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    \"--quiet\",\n                    \"plan-set\",",
+      "new": "                    \"plan-set\","
+    },
+    {
+      "name": "the scratchpad row stops suppressing its output",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                [\"--quiet\", \"scratchpad\", f\"--session-id={session_id}\", *socket_args],",
+      "new": "                [\"scratchpad\", f\"--session-id={session_id}\", *socket_args],"
     }
   ]
 }
