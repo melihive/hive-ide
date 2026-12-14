@@ -4583,6 +4583,13 @@ def test_current_plan_preserves_shell_wrapped_live_micro(tmp_path, monkeypatch):
         "_process_command_name",
         lambda pid: "micro" if pid == 456 else "sh",
     )
+    # The wrapped micro HOLDS the terminal, which is what makes it a reader and
+    # this pane steerable. Before 2026-12-14 being a descendant was enough, and
+    # these pids are invented, so the evidence has to be invented with them:
+    # against the real process table pid 123 has no foreground group at all.
+    # `test_plan_steer_foreground.py` drives the real thing, suspension and all.
+    monkeypatch.setattr(frame, "_pane_foreground_group", lambda pid: 77)
+    monkeypatch.setattr(frame, "_process_groups", lambda pids: {456: 77})
 
     result = frame.current_plan(record)
 

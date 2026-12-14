@@ -2032,6 +2032,21 @@ class Frame:
         self.tmux(["send-keys", "-t", pane_id, command, "Enter"])
 
     def _pane_has_micro(self, pane_id: str) -> bool:
+        """True when micro HOLDS the pane's terminal, not merely lives in it.
+
+        The steer that follows this answer types `set readonly true` and
+        `goto <line>` into the pane, so the question is which process will read
+        those keystrokes - the foreground one. A micro suspended with ctrl-z is
+        still a descendant of the pane while the shell owns the terminal, and
+        the scan below used to answer True for it, sending micro's own commands
+        to that shell as text.
+
+        tmux's `#{pane_current_command}` is already a foreground answer: it
+        names the process in the terminal's foreground group, which is why a
+        suspended micro reads back as the shell. The process walk is the
+        fallback for a micro under a wrapper the pane's command does not name,
+        and it now asks the same question the first branch does.
+        """
         current = self.tmux(
             ["display-message", "-p", "-t", pane_id, "#{pane_current_command}"]
         ).stdout.strip()
@@ -2040,10 +2055,68 @@ class Frame:
         pid = self.pane_pid(pane_id)
         if pid is None:
             return False
-        return any(
-            self._process_command_name(candidate) == "micro"
+        candidates = [
+            candidate
             for candidate in self._process_tree(pid)
-        )
+            if self._process_command_name(candidate) == "micro"
+        ]
+        if not candidates:
+            return False
+        # Only a KNOWN foreground group is evidence. An unreadable process table
+        # is not a reason to type into a pane whose reader is unknown: the steer
+        # it would authorise is keystrokes, and the fallback for refusing is a
+        # terminal editor that works.
+        foreground = self._pane_foreground_group(pid)
+        if foreground is None:
+            return False
+        groups = self._process_groups(candidates)
+        return any(groups.get(candidate) == foreground for candidate in candidates)
+
+    @staticmethod
+    def _pane_foreground_group(pid: int) -> int | None:
+        """The process group holding this process's terminal foreground.
+
+        `ps`, not `/proc`, for the same reason `caller_ancestry` uses it: this
+        package runs on macOS. `None` is UNKNOWN - ps refusing, and a process
+        with no controlling terminal (`tpgid` of -1), are both answers this must
+        not read as a group number.
+        """
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "tpgid=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        field = out.stdout.strip()
+        if out.returncode != 0 or not field.lstrip("-").isdigit():
+            return None
+        group = int(field)
+        return group if group > 0 else None
+
+    @staticmethod
+    def _process_groups(pids: list[int]) -> dict[int, int]:
+        """Each pid's process group, in one `ps` call rather than one each.
+
+        A pid missing from the answer is simply absent from the mapping: it
+        exited between the walk and here, which the caller reads as "not the
+        foreground group" - the same as any other process that is not it.
+        """
+        if not pids:
+            return {}
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "pid=,pgid=", "-p", ",".join(str(pid) for pid in pids)],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        groups: dict[int, int] = {}
+        for row in out.stdout.splitlines():
+            fields = row.split()
+            if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():
+                groups[int(fields[0])] = int(fields[1])
+        return groups
 
     @staticmethod
     def _process_command_name(pid: int) -> str | None:
