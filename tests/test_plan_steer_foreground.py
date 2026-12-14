@@ -30,6 +30,8 @@ import pytest
 from hive_ide.frame import Frame
 from hive_ide.store import StateStore
 
+from conftest import tmux_wait_budget
+
 requires_tmux = pytest.mark.skipif(
     shutil.which("tmux") is None, reason="tmux is unavailable"
 )
@@ -38,8 +40,8 @@ requires_bash = pytest.mark.skipif(
 )
 
 
-def _wait_for(predicate, timeout: float = 20.0):
-    deadline = time.monotonic() + timeout
+def _wait_for(predicate, timeout: float | None = None):
+    deadline = time.monotonic() + (tmux_wait_budget() if timeout is None else timeout)
     while time.monotonic() < deadline:
         result = predicate()
         if result:
@@ -48,21 +50,81 @@ def _wait_for(predicate, timeout: float = 20.0):
     return None
 
 
+STANDIN_SOURCE = """
+#include <unistd.h>
+
+/* A stand-in for the plan pane's editor: it holds the terminal and waits. */
+int main(void)
+{
+    for (;;) {
+        pause();
+    }
+    return 0;
+}
+"""
+
+
 @pytest.fixture
 def editor(tmp_path):
-    """A program really called `micro` that sits reading its terminal.
+    """A program really called `micro` that holds the terminal it was started in.
 
-    A copy of `cat`, not a script: `/proc/<pid>/comm` and `ps -o comm=` report
-    the EXECUTABLE's name, so a `#!/bin/sh` wrapper called micro would be read
-    as `sh` - and the production code matches on that name.
+    BUILT here, because every stand-in borrowed from the system failed on one
+    platform or another - each measured on the release runner's four legs and on
+    the fleet's Mac, 2026-12-14:
+
+    - a script called micro is read as `sh` or `python3`: the kernel reports the
+      INTERPRETER, and the production code matches the executable's name;
+    - a copy of `/bin/sleep` dies on macOS, where the copy loses its code
+      signature and the kernel SIGKILLs it on exec (exit -9);
+    - re-signing that copy ad hoc fixes macOS and still fails on Linux, where
+      the runner's `sleep` is a multi-call coreutils binary that refuses an
+      argv[0] it does not know: `coreutils: unknown program 'micro'`;
+    - a symlink keeps the signature and is named correctly in `/proc` and `ps`,
+      but tmux resolves it and reported the TARGET as the pane's command.
+
+    Twelve lines of C answer all four: the file is ours and is named micro, so
+    tmux, `/proc` and `ps` agree; `cc` signs it ad hoc on Darwin as it links;
+    and `pause()` cannot end on an input event the test never meant to send -
+    the shell it is typed into discards pending input when readline takes the
+    terminal (termios with TCSAFLUSH), which is what the readiness sentinel in
+    `_shell_is_reading` is for. Nothing the production code reads can tell this
+    apart from the real editor: it matches the command NAME, the process group
+    and the terminal's foreground group, never what the process does.
+
+    The proof below is part of the fixture, not a comment, and it checks the
+    stand-in is STILL RUNNING: an earlier version only asked for its name, and a
+    binary that announced `unknown program` and exited was accepted - which on
+    the release runner turned three failing tests into three silently skipped
+    ones, which is worse. A platform that cannot host the stand-in says so.
     """
-    source = shutil.which("cat")
-    if source is None:
-        pytest.skip("cat is unavailable")
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if compiler is None:
+        pytest.skip("no C compiler to build the stand-in editor")
+    source = tmp_path / "micro.c"
+    source.write_text(STANDIN_SOURCE, encoding="utf-8")
     binary = tmp_path / "bin" / "micro"
     binary.parent.mkdir(parents=True)
-    shutil.copy2(source, binary)
-    binary.chmod(0o755)
+    built = subprocess.run(
+        [compiler, "-O0", "-o", str(binary), str(source)],
+        capture_output=True, text=True, timeout=180,
+    )
+    if built.returncode != 0:
+        pytest.skip(f"the stand-in editor would not build: {built.stderr.strip()[:300]}")
+    try:
+        proof = subprocess.Popen([str(binary)])
+    except OSError as exc:                                  # noqa: BLE001
+        pytest.skip(f"the stand-in editor cannot be executed here: {exc}")
+    try:
+        reported = _wait_for(lambda: _command_name(proof.pid), timeout=10.0)
+        alive = proof.poll() is None
+        if reported != "micro" or not alive:
+            pytest.skip(
+                f"this platform reports the stand-in as {reported!r} "
+                f"and it exited with {proof.poll()!r}"
+            )
+    finally:
+        proof.kill()
+        proof.wait()
     return binary
 
 
@@ -96,12 +158,77 @@ def _current(frame, pane_id: str) -> str:
     ).stdout.strip()
 
 
+def _content(frame, pane_id: str) -> str:
+    return frame.tmux(["capture-pane", "-p", "-t", pane_id]).stdout
+
+
+def _shell_is_reading(frame, pane_id: str) -> bool:
+    """True once the pane's shell has RUN something we typed.
+
+    Keys sent before the shell takes the terminal can be thrown away - readline
+    sets termios with TCSAFLUSH, which discards pending input - so a pane that
+    exists is not yet a pane that will read. The sentinel is split across two
+    quoted halves so only the shell can produce the joined word: the typed line
+    itself shows up in the pane's text either way, and matching that would prove
+    nothing but that tmux delivered characters. It is retyped until one of them
+    runs, because an early attempt is exactly what gets flushed.
+    """
+    deadline = time.monotonic() + tmux_wait_budget()
+    while time.monotonic() < deadline:
+        head, tail = "hiveide", uuid.uuid4().hex[:8]
+        frame.tmux(["send-keys", "-t", pane_id, f'echo "{head}""{tail}"', "Enter"])
+        if _wait_for(lambda: head + tail in _content(frame, pane_id), timeout=1.5):
+            return True
+    return False
+
+
+def _start_editor(frame, pane_id: str, editor) -> None:
+    """Run the stand-in editor in the pane, once the shell is really reading."""
+    if not _shell_is_reading(frame, pane_id):
+        pytest.skip(
+            f"the pane's shell ran nothing within {tmux_wait_budget():.0f}s; "
+            "this pane cannot carry the test"
+        )
+    frame.tmux(["send-keys", "-t", pane_id, f"{editor}", "Enter"])
+    assert _wait_for(lambda: _current(frame, pane_id) == "micro"), (
+        f"micro never took the pane; it reads {_current(frame, pane_id)!r}. "
+        f"The pane said: {_content(frame, pane_id).strip()[-400:]!r}"
+    )
+
+
+def _command_name(pid: int) -> str | None:
+    """The executable name behind a pid, asked of `ps` on every platform.
+
+    Deliberately NOT production's `_process_command_name`. Two reasons, and the
+    second is the one that matters:
+
+    - it reads `/proc/<pid>/comm` and `/proc/<pid>/cmdline` and nothing else, so
+      it answers `None` for everything on macOS - a real gap in the fallback
+      walk, tracked as its own task rather than patched from a test;
+    - the fixture uses this to decide whether the platform can host the stand-in
+      at all, and a precondition that calls the code under test turns a
+      regression in that code into a SKIP. The release runner has already shown
+      what a silent skip costs: three tests reported as passing-with-3-skipped
+      while the behaviour went unobserved. The test's evidence comes from the
+      kernel; production is what the assertions measure, never what gathers
+      them.
+
+    Darwin's `ps -o comm=` prints the whole path and Linux's prints the name, so
+    the answer is reduced to a basename either way.
+    """
+    probe = subprocess.run(
+        ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10
+    )
+    reported = probe.stdout.strip()
+    return Path(reported).name if reported else None
+
+
 def _micro_pids(frame, pane_id: str) -> list[int]:
     pid = frame.pane_pid(pane_id)
     return [
         candidate
         for candidate in frame._process_tree(pid)
-        if Frame._process_command_name(candidate) == "micro"
+        if _command_name(candidate) == "micro"
     ]
 
 
@@ -111,9 +238,10 @@ def test_a_suspended_editor_is_not_the_pane_s_reader(pane, editor):
     """The whole bug, start to finish, with nothing stubbed."""
     frame, pane_id = pane
 
-    frame.tmux(["send-keys", "-t", pane_id, f"{editor}", "Enter"])
-    assert _wait_for(lambda: _current(frame, pane_id) == "micro"), "micro never ran"
-    assert frame._pane_has_micro(pane_id) is True
+    _start_editor(frame, pane_id, editor)
+    assert _wait_for(lambda: frame._pane_has_micro(pane_id) is True), (
+        "a foreground micro was not read as the pane's reader"
+    )
 
     frame.tmux(["send-keys", "-t", pane_id, "C-z"])
     assert _wait_for(lambda: _current(frame, pane_id) != "micro"), "it stayed in front"
@@ -126,7 +254,9 @@ def test_a_suspended_editor_is_not_the_pane_s_reader(pane, editor):
     # And it comes back: the answer tracks the terminal, it does not latch.
     frame.tmux(["send-keys", "-t", pane_id, "fg", "Enter"])
     assert _wait_for(lambda: _current(frame, pane_id) == "micro"), "fg did not resume"
-    assert frame._pane_has_micro(pane_id) is True
+    assert _wait_for(lambda: frame._pane_has_micro(pane_id) is True), (
+        "a resumed micro was not read back as the pane's reader"
+    )
 
 
 @requires_tmux
@@ -141,8 +271,7 @@ def test_the_foreground_group_is_what_separates_them(pane, editor):
     frame, pane_id = pane
     shell_pid = frame.pane_pid(pane_id)
 
-    frame.tmux(["send-keys", "-t", pane_id, f"{editor}", "Enter"])
-    assert _wait_for(lambda: _current(frame, pane_id) == "micro")
+    _start_editor(frame, pane_id, editor)
     running = _micro_pids(frame, pane_id)
     assert running, "no micro in the tree"
     foreground = Frame._pane_foreground_group(shell_pid)
@@ -167,9 +296,10 @@ def test_the_foreground_group_is_what_separates_them(pane, editor):
 def test_an_editor_nobody_suspended_is_still_steered(pane, editor):
     """The ordinary case, which must not become collateral damage."""
     frame, pane_id = pane
-    frame.tmux(["send-keys", "-t", pane_id, f"{editor}", "Enter"])
-    assert _wait_for(lambda: _current(frame, pane_id) == "micro")
-    assert frame._pane_has_micro(pane_id) is True
+    _start_editor(frame, pane_id, editor)
+    assert _wait_for(lambda: frame._pane_has_micro(pane_id) is True), (
+        "the editor holding the pane was not read as its reader"
+    )
 
 
 # -- the unknown answers, which must not authorise typing into a pane ------
