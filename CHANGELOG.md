@@ -4,6 +4,30 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.1.1] - 2026-12-14
+
+Everything listed under 4.1.0 below ships in this release. **No 4.1.0 artifact
+exists on PyPI:** that tag's publish workflow failed its own test job, so the
+version was spent without ever being published. The only code change since is to
+the tests that failed it.
+
+### Fixed
+
+- **The plan-steer tests hold on a cold runner.** Three real-tmux tests passed
+  on the author's machine and failed on every CI runner, which is what stopped
+  4.1.0 from publishing. Four separate causes, each measured: keys typed into a
+  pane before its shell takes the terminal are discarded (readline sets termios
+  with `TCSAFLUSH`), so the tests now prove the shell has RUN a sentinel before
+  typing; a flat 20-second wait ignored the suite's own load-aware budget; and a
+  stand-in editor borrowed from the system fails differently on each platform -
+  a copy of a macOS system binary loses its signature and is killed on exec, a
+  symlink is resolved by tmux and reports the target's name, and a copy of a
+  multi-call `coreutils` binary refuses an `argv[0]` it does not know. The
+  stand-in is now twelve lines of C the test builds itself. The fixture's
+  precondition also asks `ps` rather than the code under test, because a
+  precondition that calls production turns a regression into a skipped test -
+  which had already happened once, reported as green.
+
 ## [4.1.0] - 2026-12-14
 
 ### Added
