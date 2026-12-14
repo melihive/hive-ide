@@ -4,6 +4,70 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.1.0] - 2026-12-14
+
+### Added
+
+- **The options modal shows what a successful row reported.** A row that
+  succeeded with something to say said nothing: `chat` passed `--quiet`, which
+  suppresses the CLI's own output, and the modal surfaced a command's detail
+  only when it failed. Focusing the agent pane of a session whose agent had
+  exited therefore focused an idle shell and explained nothing, though the
+  sentence explaining how to restart the agent had been written all along. The
+  `chat` row no longer suppresses its output — the CLI already prints just that
+  sentence for this command — and the modal renders it on a screen that waits
+  for a key, because a `display-popup` closes the instant its command exits. A
+  row with nothing to say still closes silently.
+
+### Fixed
+
+- **A claimed `$TMUX_PANE` is corroborated against the kernel before it is
+  believed.** `pane_is_caller` settles its negative answers from the
+  environment, which is sound: tmux exports `TMUX` and `TMUX_PANE` into every
+  pane it creates, so a caller carrying neither is in no pane at all. Its
+  affirmative answer came from the same place, and a frame that inherited a
+  pane id from the terminal it was launched in hands that id to every job it
+  starts — so a job naming a real pane of this server was told it IS that pane,
+  and every pane repair stood down rather than touch "its own" pane. 4.0.2
+  cleared the inheritance at the source; this removes the trust, so the next
+  source cannot reopen it. The claim is now confirmed from one of three kernel
+  readings — an ancestor that is the pane's own process, the pane's terminal on
+  one of our own descriptors, or our controlling terminal — and is otherwise
+  left unknown. It never refutes: two real topologies (a nested pty reparented
+  out of the ancestry, and a pane terminal held above the descriptor scan on a
+  system without `/proc`) look identical to "somewhere else", and refutation is
+  the verdict that licenses killing a pane. Unknown costs nothing, because
+  every destructive helper acts only on an exact negative.
+- **A `select-pane` that tmux refused is no longer reported as a focus.** Two
+  of the three paths that focus an agent pane discarded the return code, so a
+  pane that closed between the listing that named it and the selection itself
+  was reported as focused — and `hive-ide pane-focus` answered "focused" when
+  all it knew was that a pane had been named. Both now report the selection
+  tmux actually made. They report rather than fail: one has already started a
+  driver (an error there invites a retry that starts a second one on the same
+  conversation) and the other has already written the session awake.
+- **The plan pane's editor is steered only when it HOLDS the terminal.** The
+  steer types micro's own commands (`set readonly true`, `goto <line>`) into the
+  pane, and it fired whenever any descendant of the pane was micro — including
+  one suspended with ctrl-z, while the shell owned the terminal and read those
+  commands as text. The editor must now be in the terminal's foreground process
+  group; an unreadable process table steers nothing.
+- **A window nobody could observe is no longer reported as an empty one.** When
+  the single-call pane listing failed, the fallback asked for the session's
+  windows — which collapses its own failure into "no windows" — so a live
+  window that simply could not be read was reported as a window with no panes,
+  which is what licenses a rebuild and what two refusals read as "no pane
+  here". The server itself now settles it: a frame that is not there is still
+  absent, because restoring a plan lease after a tmux restart depends on that
+  answer, and a frame that IS there with unreadable listings is unknown.
+- **The options modal's `chat` row focuses the agent pane and never launches a
+  driver into the popup.** The row advertised focus but ran the ordinary chat
+  command, which falls through to running the recorded agent command in the
+  foreground when it believes the caller is the agent pane — inside a popup,
+  with both pipes captured, that is a driver starting in the popup and holding
+  it for as long as the agent lives. The caller now states its intent instead
+  of the frame inferring it from a pane id it cannot settle.
+
 ## [4.0.2] - 2026-12-10
 
 ### Fixed
