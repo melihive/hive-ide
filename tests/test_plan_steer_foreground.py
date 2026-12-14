@@ -51,68 +51,77 @@ def _wait_for(predicate, timeout: float | None = None):
     return None
 
 
+STANDIN_SOURCE = """
+#include <unistd.h>
+
+/* A stand-in for the plan pane's editor: it holds the terminal and waits. */
+int main(void)
+{
+    for (;;) {
+        pause();
+    }
+    return 0;
+}
+"""
+
+
 @pytest.fixture
 def editor(tmp_path):
     """A program really called `micro` that holds the terminal it was started in.
 
-    A COPY of `sleep`, re-signed on macOS. Three stand-ins were tried against
-    the release runner's four legs before this one, and each failed in its own
-    platform's way (all measured 2026-12-14):
+    BUILT here, because every stand-in borrowed from the system failed on one
+    platform or another - each measured on the release runner's four legs and on
+    the fleet's Mac, 2026-12-14:
 
-    - a script called micro is read as `sh` or `python3` - the kernel reports
-      the INTERPRETER, and the production code matches the executable's name;
-    - a symlink to `sleep` keeps the system binary's signature, and both
-      `/proc/<pid>/comm` and `ps -o comm=` name the link - but tmux's
-      `#{pane_current_command}` resolves it and answered `sleep` on macOS, and
-      on Linux a `sleep` that is itself a multi-call binary refuses an argv[0]
-      it does not know;
-    - a plain copy runs on Linux but dies on macOS, where the copy loses its
-      code signature and the kernel SIGKILLs it on exec (the copy returned -9
-      and no micro ever reached the pane).
+    - a script called micro is read as `sh` or `python3`: the kernel reports the
+      INTERPRETER, and the production code matches the executable's name;
+    - a copy of `/bin/sleep` dies on macOS, where the copy loses its code
+      signature and the kernel SIGKILLs it on exec (exit -9);
+    - re-signing that copy ad hoc fixes macOS and still fails on Linux, where
+      the runner's `sleep` is a multi-call coreutils binary that refuses an
+      argv[0] it does not know: `coreutils: unknown program 'micro'`;
+    - a symlink keeps the signature and is named correctly in `/proc` and `ps`,
+      but tmux resolves it and reported the TARGET as the pane's command.
 
-    A copy re-signed ad hoc satisfies every reader: the file itself is named
-    micro, so tmux, `/proc` and `ps` all agree, and macOS will run it. The proof
-    below is part of the fixture rather than a comment - if some platform still
-    reports another name, these tests say so instead of failing deep inside a
-    pane.
+    Twelve lines of C answer all four: the file is ours and is named micro, so
+    tmux, `/proc` and `ps` agree; `cc` signs it ad hoc on Darwin as it links;
+    and `pause()` cannot end on an input event the test never meant to send -
+    the shell it is typed into discards pending input when readline takes the
+    terminal (termios with TCSAFLUSH), which is what the readiness sentinel in
+    `_shell_is_reading` is for. Nothing the production code reads can tell this
+    apart from the real editor: it matches the command NAME, the process group
+    and the terminal's foreground group, never what the process does.
 
-    `sleep`, not `cat`: a program whose whole job is its standard input can end
-    on an input event the test never meant to send, and the shell it is typed
-    into discards pending input when readline takes the terminal (termios with
-    TCSAFLUSH). Nothing the production code reads can tell the two apart - it
-    matches the command NAME, the process group and the terminal's foreground
-    group, never what the process does with its input.
+    The proof below is part of the fixture, not a comment, and it checks the
+    stand-in is STILL RUNNING: an earlier version only asked for its name, and a
+    binary that announced `unknown program` and exited was accepted - which on
+    the release runner turned three failing tests into three silently skipped
+    ones, which is worse. A platform that cannot host the stand-in says so.
     """
-    source = shutil.which("sleep")
-    if source is None:
-        pytest.skip("sleep is unavailable")
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if compiler is None:
+        pytest.skip("no C compiler to build the stand-in editor")
+    source = tmp_path / "micro.c"
+    source.write_text(STANDIN_SOURCE, encoding="utf-8")
     binary = tmp_path / "bin" / "micro"
     binary.parent.mkdir(parents=True)
-    # `copy`, not `copy2`: copy2 also copies the metadata, and on macOS a system
-    # binary carries flags and extended attributes an ordinary user may not
-    # reproduce - the runner answered `PermissionError: [Errno 1] Operation not
-    # permitted`. The contents and the executable bit are the whole of what this
-    # needs.
-    shutil.copy(source, binary)
-    binary.chmod(0o755)
-    if sys.platform == "darwin":
-        if shutil.which("codesign") is None:
-            pytest.skip("codesign is unavailable; macOS will not run an unsigned copy")
-        signing = subprocess.run(
-            ["codesign", "-s", "-", "-f", str(binary)],
-            capture_output=True, text=True, timeout=60,
-        )
-        if signing.returncode != 0:
-            pytest.skip(f"the stand-in editor could not be signed: {signing.stderr.strip()}")
+    built = subprocess.run(
+        [compiler, "-O0", "-o", str(binary), str(source)],
+        capture_output=True, text=True, timeout=180,
+    )
+    if built.returncode != 0:
+        pytest.skip(f"the stand-in editor would not build: {built.stderr.strip()[:300]}")
     try:
-        proof = subprocess.Popen([str(binary), "30"])
+        proof = subprocess.Popen([str(binary)])
     except OSError as exc:                                  # noqa: BLE001
         pytest.skip(f"the stand-in editor cannot be executed here: {exc}")
     try:
         reported = _wait_for(lambda: _command_name(proof.pid), timeout=10.0)
-        if reported != "micro":
+        alive = proof.poll() is None
+        if reported != "micro" or not alive:
             pytest.skip(
-                f"this platform reports the stand-in as {reported!r}, not 'micro'"
+                f"this platform reports the stand-in as {reported!r} "
+                f"and it exited with {proof.poll()!r}"
             )
     finally:
         proof.kill()
@@ -181,7 +190,7 @@ def _start_editor(frame, pane_id: str, editor) -> None:
             f"the pane's shell ran nothing within {tmux_wait_budget():.0f}s; "
             "this pane cannot carry the test"
         )
-    frame.tmux(["send-keys", "-t", pane_id, f"{editor} 600", "Enter"])
+    frame.tmux(["send-keys", "-t", pane_id, f"{editor}", "Enter"])
     assert _wait_for(lambda: _current(frame, pane_id) == "micro"), (
         f"micro never took the pane; it reads {_current(frame, pane_id)!r}. "
         f"The pane said: {_content(frame, pane_id).strip()[-400:]!r}"
