@@ -494,6 +494,21 @@ class Frame:
         # the fix is a narrow correctness change at the affected call site, not
         # a revived performance programme. Recorded under "Accepted debt" in the
         # hive-ide package plan.
+        # The shipped contract: `{}` for both answers. Every caller but
+        # `role_panes` still reads it, so it still collapses them here; the one
+        # caller that must tell them apart asks `_windows_observed` directly.
+        observed = self._windows_observed()
+        return {} if observed is None else observed
+
+    def _windows_observed(self) -> dict[str, str] | None:
+        """`windows()`, with the failure kept separate from the empty answer.
+
+        `None` means `list-windows` could not be read at all - no server, or a
+        session tmux would not resolve. `{}` means tmux answered and this frame
+        has no tagged window. Only `role_panes` reads this, and only when its
+        own fast listing has already failed: everything else keeps the collapsed
+        answer it was written against.
+        """
         result = self.tmux(
             [
                 "list-windows",
@@ -504,7 +519,7 @@ class Frame:
             ]
         )
         if result.returncode != 0:
-            return {}
+            return None
         rows: dict[str, str] = {}
         for line in result.stdout.splitlines():
             session_id, _, window_id = line.partition("\t")
@@ -561,6 +576,14 @@ class Frame:
         on 2026-11-14 as not worth its cost, so an incident -- not a hunch --
         reopens it, narrowly, where it bites. The fallback costs its two calls
         only when the fast path has already failed.
+
+        REOPENED 2026-12-14, narrowly and here only: when the fallback's own
+        `list-windows` also fails, `has-session` decides. A frame that is not
+        there stays ABSENT, because the lease-restore path depends on that; a
+        frame that is there and could not be listed is now `None` rather than
+        `{}`. `windows()` is unchanged for every other caller. The remaining
+        collapse is real and smaller: a SUCCESSFUL `list-windows` that names no
+        window for this session is still read as absence, which it is.
         """
         if not session_id:
             return {}
@@ -575,7 +598,32 @@ class Frame:
             ]
         )
         if result.returncode != 0:
-            window_id = self.windows().get(session_id)
+            # The narrow fix the docstring above asks for, taken 2026-12-14 at
+            # the one call site that bites: when BOTH listings fail, there is no
+            # evidence of absence anywhere, and `{}` was handing callers a
+            # verdict - `current_plan` refuses on it, `current_chat`'s
+            # focus-only path refuses on it, and a rebuild reads it as "every
+            # role is missing". `windows()` keeps its collapsed contract for
+            # everyone else.
+            observed = self._windows_observed()
+            if observed is None:
+                # BOTH listings failed, which is two different situations with
+                # opposite answers, so the server itself settles which one.
+                #
+                # A frame that is NOT there is genuinely absent, and that answer
+                # is load-bearing: a persisted plan lease outlives the tmux
+                # server, and on the next run `PaneLeases.restore()` reaches its
+                # reconstruction path only through `{}`. Answering unknown there
+                # raises `pane_unobservable` (503) even with `force=True`, and
+                # the session can never be repaired - the incident
+                # `test_a_stopped_server_is_absence_not_unknown` was written for.
+                #
+                # A frame that IS there, whose listings both failed, observed no
+                # absence at all. That is the hole this reopens: `windows()`
+                # collapses its own failure into `{}`, so a live window nobody
+                # could read was reported as a window with nothing in it.
+                return {} if not self.exists() else None
+            window_id = observed.get(session_id)
             if not window_id:
                 return {}
             return self._role_panes_in_window(window_id)
