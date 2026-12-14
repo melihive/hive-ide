@@ -2456,6 +2456,15 @@ class Frame:
             "action": "terminal",
         }
 
+    def focus_pane(self, pane_id: str) -> bool:
+        """Focus `pane_id`, reporting whether tmux accepted the selection.
+
+        tmux refuses a pane that closed between a listing and here, and it says
+        so only in the return code - which every focus caller in this file used
+        to discard, reporting a focus that never happened.
+        """
+        return self.tmux(["select-pane", "-t", pane_id]).returncode == 0
+
     def current_chat(
         self, record: dict[str, Any], *, launch: bool = True
     ) -> dict[str, Any]:
@@ -2539,19 +2548,52 @@ class Frame:
                 # for an ATTACH too, and an attach carries no prompt — so a
                 # pending handoff was dropped without ever being delivered.
                 self.clear_sleep(record)
-                self.tmux(["select-pane", "-t", pane_id])
-                return {
+                focused = self.focus_pane(pane_id)
+                opened: dict[str, Any] = {
                     "session_id": record["id"],
                     "driver": driver.get("id"),
                     "opened": "agent-pane",
                 }
+                # `focused` and `say` appear only when the selection was
+                # REFUSED. A success returns exactly what it returned before, by
+                # design: these are pre-existing returns with their own callers
+                # and their own assertions, and widening a success shape was not
+                # the fault being fixed. Read it as `result.get("focused", True)`.
+                if not focused:
+                    opened["focused"] = False
+                    # Reported, NOT raised. The driver is already running in the
+                    # pane: an exception here would tell the caller nothing
+                    # happened, and a retry starts a second driver on the
+                    # conversation this one holds. The success shape is
+                    # deliberately unchanged - `opened` still says what was
+                    # opened - and the failure rides alongside it.
+                    opened["say"] = (
+                        f"The agent is running in pane {pane_id}, but tmux would "
+                        "not focus it; the window may have changed since. Switch "
+                        "to it yourself. The agent is not affected."
+                    )
+                return opened
             self.clear_sleep(record)
-            self.tmux(["select-pane", "-t", pane_id])
-            return {
+            focused = self.focus_pane(pane_id)
+            existing: dict[str, Any] = {
                 "session_id": record["id"],
                 "driver": driver.get("id"),
                 "opened": "existing-agent-pane",
             }
+            # Refusal-only, as above.
+            if not focused:
+                existing["focused"] = False
+                # Also reported rather than raised, for a different reason: this
+                # path mutates before it selects (`clear_sleep` has already
+                # written the record awake), so an exception would leave the
+                # caller believing nothing happened when something did. The
+                # agent itself is untouched either way.
+                existing["say"] = (
+                    f"The agent pane {pane_id} could not be focused; it may have "
+                    "closed. Rebuild the window with `hive-ide repair "
+                    f"--session-id={record['id']}`."
+                )
+            return existing
         if not launch:
             # Everything below LAUNCHES a driver and waits on it in the
             # foreground. The options modal's row advertises "focus the agent
