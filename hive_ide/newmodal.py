@@ -106,6 +106,39 @@ class IdeNewModal:
         return IdeNewModal._ask_tmux(fmt)
 
     @staticmethod
+    def _notice(message: str, heading: str = "Done") -> int:
+        """Show what a SUCCESSFUL command said, then wait for a key.
+
+        `_bail`'s sibling, and the only way a popup can say anything at all on
+        success: `display-popup -E` closes the instant the command exits, so a
+        row that returned 0 with something to tell the person told nobody. The
+        chat row is why - it focuses an agent pane and, when no agent is running
+        there, explains how to start one; it passed `--quiet` and the modal
+        dropped `detail` on success, so the sentence was written for no reader.
+
+        Nothing new is invented for the message itself: the CLI already prints a
+        result's `say` for the commands in `QUIET_SUCCESS_COMMANDS`, and the row
+        simply stops suppressing it. A row with nothing to say still closes
+        silently - this screen appears only when there IS something.
+        """
+        M = IdeNewModal
+        sys.stdout.write(f"{M.CLR}  {M.BOLD}{heading}{M.RST}\n\n  {message}{M.EL}\n")
+        sys.stdout.write(f"\n  {M.DIM}(press any key to close){M.RST}{M.EL}")
+        sys.stdout.flush()
+        try:
+            if termios and tty and sys.stdin.isatty():
+                fd = sys.stdin.fileno()
+                saved = termios.tcgetattr(fd)
+                tty.setcbreak(fd)
+                try:
+                    os.read(fd, 1)
+                finally:
+                    termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        except Exception:
+            pass
+        return 0
+
+    @staticmethod
     def _bail(message: str, detail: str = "") -> int:
         """Show WHY the modal cannot continue, then wait for a key.
 

@@ -102,7 +102,8 @@ def test_options_modal_routes_common_actions(monkeypatch, tmp_path):
     ]
     assert calls == [
         [
-            "--quiet",
+            # No `--quiet` on this row: the CLI prints `chat`'s `say` and
+            # nothing else, and that line is what the modal shows on success.
             "chat",
             "--session-id=session-id",
             "--tmux-socket=socket",
