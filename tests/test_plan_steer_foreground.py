@@ -21,7 +21,6 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
-import sys
 import time
 import uuid
 from pathlib import Path
@@ -198,18 +197,25 @@ def _start_editor(frame, pane_id: str, editor) -> None:
 
 
 def _command_name(pid: int) -> str | None:
-    """The executable name behind a pid, on this platform.
+    """The executable name behind a pid, asked of `ps` on every platform.
 
-    The test asks the KERNEL whether the editor is still there; it cannot ask
-    production's `_process_command_name`, which reads `/proc/<pid>/comm` and
-    `/proc/<pid>/cmdline` and so answers `None` for everything on macOS. That
-    is a real gap in the fallback walk - on macOS `_pane_has_micro` rests
-    entirely on the pane's own command - and it is tracked as its own task
-    rather than patched from a test. Darwin's `ps -o comm=` prints the whole
-    path, so it is reduced to a name here the way `/proc/<pid>/comm` already is.
+    Deliberately NOT production's `_process_command_name`. Two reasons, and the
+    second is the one that matters:
+
+    - it reads `/proc/<pid>/comm` and `/proc/<pid>/cmdline` and nothing else, so
+      it answers `None` for everything on macOS - a real gap in the fallback
+      walk, tracked as its own task rather than patched from a test;
+    - the fixture uses this to decide whether the platform can host the stand-in
+      at all, and a precondition that calls the code under test turns a
+      regression in that code into a SKIP. The release runner has already shown
+      what a silent skip costs: three tests reported as passing-with-3-skipped
+      while the behaviour went unobserved. The test's evidence comes from the
+      kernel; production is what the assertions measure, never what gathers
+      them.
+
+    Darwin's `ps -o comm=` prints the whole path and Linux's prints the name, so
+    the answer is reduced to a basename either way.
     """
-    if sys.platform != "darwin":
-        return Frame._process_command_name(pid)
     probe = subprocess.run(
         ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10
     )
