@@ -1,0 +1,72 @@
+{
+  "gate": "tests/test_focus_reports_tmux_refusal.py tests/test_focus_only_chat.py",
+  "note": "whether a select-pane tmux refused is reported as a focus that did not happen, on every focus return in current_chat and on pane_focus",
+  "mutants": [
+    {
+      "name": "the selection's return code is discarded again",
+      "file": "hive_ide/frame.py",
+      "old": "        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "new": "        self.tmux([\"select-pane\", \"-t\", pane_id])\n        return True"
+    },
+    {
+      "name": "a refused selection is read as a successful one",
+      "file": "hive_ide/frame.py",
+      "old": "        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "new": "        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode != 0"
+    },
+    {
+      "name": "the pane is never selected at all, only reported as focused",
+      "file": "hive_ide/frame.py",
+      "old": "        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "new": "        return True"
+    },
+    {
+      "name": "the respawn path reports a focus it did not get",
+      "file": "hive_ide/frame.py",
+      "old": "                    opened[\"focused\"] = False",
+      "new": "                    opened[\"focused\"] = True"
+    },
+    {
+      "name": "the respawn path says nothing about the focus it lost",
+      "file": "hive_ide/frame.py",
+      "old": "                if not focused:\n                    opened[\"focused\"] = False",
+      "new": "                if False:\n                    opened[\"focused\"] = False"
+    },
+    {
+      "name": "the existing-pane path reports a focus it did not get",
+      "file": "hive_ide/frame.py",
+      "old": "                existing[\"focused\"] = False",
+      "new": "                existing[\"focused\"] = True"
+    },
+    {
+      "name": "the existing-pane path says nothing about the focus it lost",
+      "file": "hive_ide/frame.py",
+      "old": "            if not focused:\n                existing[\"focused\"] = False",
+      "new": "            if False:\n                existing[\"focused\"] = False"
+    },
+    {
+      "name": "the respawn path raises instead of reporting, inviting a second driver",
+      "file": "hive_ide/frame.py",
+      "old": "                focused = self.focus_pane(pane_id)\n                opened: dict[str, Any] = {",
+      "new": "                if not self.focus_pane(pane_id):\n                    raise HiveIdeError(\"Could not focus the agent pane.\")\n                focused = True\n                opened: dict[str, Any] = {"
+    },
+    {
+      "name": "the focus-only path stops raising and reports like the launching ones",
+      "file": "hive_ide/frame.py",
+      "old": "                        raise HiveIdeError(\n                            focused.stderr.strip()\n                            or f\"Could not focus the agent pane {pane_id}.\"\n                        )",
+      "new": "                        pass"
+    },
+    {
+      "name": "pane_focus answers 'a pane was named' again",
+      "file": "hive_ide/cli.py",
+      "old": "        focused = frame.focus_pane(pane)",
+      "new": "        frame.focus_pane(pane)\n        focused = True"
+    },
+    {
+      "name": "pane_focus reports a focus when there was no pane to focus",
+      "file": "hive_ide/cli.py",
+      "old": "        frame.tmux([\"display-message\", \"No leased pane in this session.\"])\n        focused = False",
+      "new": "        frame.tmux([\"display-message\", \"No leased pane in this session.\"])\n        focused = True"
+    }
+  ]
+}

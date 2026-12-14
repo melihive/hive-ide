@@ -494,6 +494,21 @@ class Frame:
         # the fix is a narrow correctness change at the affected call site, not
         # a revived performance programme. Recorded under "Accepted debt" in the
         # hive-ide package plan.
+        # The shipped contract: `{}` for both answers. Every caller but
+        # `role_panes` still reads it, so it still collapses them here; the one
+        # caller that must tell them apart asks `_windows_observed` directly.
+        observed = self._windows_observed()
+        return {} if observed is None else observed
+
+    def _windows_observed(self) -> dict[str, str] | None:
+        """`windows()`, with the failure kept separate from the empty answer.
+
+        `None` means `list-windows` could not be read at all - no server, or a
+        session tmux would not resolve. `{}` means tmux answered and this frame
+        has no tagged window. Only `role_panes` reads this, and only when its
+        own fast listing has already failed: everything else keeps the collapsed
+        answer it was written against.
+        """
         result = self.tmux(
             [
                 "list-windows",
@@ -504,7 +519,7 @@ class Frame:
             ]
         )
         if result.returncode != 0:
-            return {}
+            return None
         rows: dict[str, str] = {}
         for line in result.stdout.splitlines():
             session_id, _, window_id = line.partition("\t")
@@ -561,6 +576,14 @@ class Frame:
         on 2026-11-14 as not worth its cost, so an incident -- not a hunch --
         reopens it, narrowly, where it bites. The fallback costs its two calls
         only when the fast path has already failed.
+
+        REOPENED 2026-12-14, narrowly and here only: when the fallback's own
+        `list-windows` also fails, `has-session` decides. A frame that is not
+        there stays ABSENT, because the lease-restore path depends on that; a
+        frame that is there and could not be listed is now `None` rather than
+        `{}`. `windows()` is unchanged for every other caller. The remaining
+        collapse is real and smaller: a SUCCESSFUL `list-windows` that names no
+        window for this session is still read as absence, which it is.
         """
         if not session_id:
             return {}
@@ -575,7 +598,32 @@ class Frame:
             ]
         )
         if result.returncode != 0:
-            window_id = self.windows().get(session_id)
+            # The narrow fix the docstring above asks for, taken 2026-12-14 at
+            # the one call site that bites: when BOTH listings fail, there is no
+            # evidence of absence anywhere, and `{}` was handing callers a
+            # verdict - `current_plan` refuses on it, `current_chat`'s
+            # focus-only path refuses on it, and a rebuild reads it as "every
+            # role is missing". `windows()` keeps its collapsed contract for
+            # everyone else.
+            observed = self._windows_observed()
+            if observed is None:
+                # BOTH listings failed, which is two different situations with
+                # opposite answers, so the server itself settles which one.
+                #
+                # A frame that is NOT there is genuinely absent, and that answer
+                # is load-bearing: a persisted plan lease outlives the tmux
+                # server, and on the next run `PaneLeases.restore()` reaches its
+                # reconstruction path only through `{}`. Answering unknown there
+                # raises `pane_unobservable` (503) even with `force=True`, and
+                # the session can never be repaired - the incident
+                # `test_a_stopped_server_is_absence_not_unknown` was written for.
+                #
+                # A frame that IS there, whose listings both failed, observed no
+                # absence at all. That is the hole this reopens: `windows()`
+                # collapses its own failure into `{}`, so a live window nobody
+                # could read was reported as a window with nothing in it.
+                return {} if not self.exists() else None
+            window_id = observed.get(session_id)
             if not window_id:
                 return {}
             return self._role_panes_in_window(window_id)
@@ -776,6 +824,11 @@ class Frame:
         """Is `pane_id` the pane this process runs in? Tri-state.
 
         Destructive pane helpers act only on an exact `False`.
+
+        The environment settles the negative answers; the affirmative one is
+        corroborated against the kernel by `caller_in_pane`, because a claimed
+        `$TMUX_PANE` can have been inherited from a terminal this process was
+        never in.
         """
         server = self.caller_server()
         if server is False:
@@ -815,7 +868,95 @@ class Frame:
             return False if self.caller_in_no_pane() is True else None
         if server is None or not pane:
             return None
-        return pane == pane_id
+        if pane != pane_id:
+            return False
+        # The claim matches this pane — and a claim is all it is. `$TMUX_PANE` is
+        # an ordinary environment variable, so the affirmative answer is the one
+        # place this function still believed the environment about a pane it
+        # could ask the kernel about. `caller_in_pane` confirms it or leaves it
+        # unknown, never refutes it: unknown is as blocking as a `True` for
+        # every destructive caller, so distrusting the claim takes no capability
+        # away and grants none.
+        return self.caller_in_pane(pane_id)
+
+    def caller_in_pane(self, pane_id: str) -> bool | None:
+        """Does the KERNEL place the caller in THIS pane? Tri-state.
+
+        `pane_is_caller` had one witness for its affirmative answer: `$TMUX_PANE`.
+        tmux does set that per pane, but it is an ordinary variable — a frame
+        launched inside another tmux inherits the OUTER terminal's value and hands
+        the same id to every job it starts, and when that id happens to name a
+        real pane of this server the guard answers `True` about a pane the caller
+        never touched. Clearing the inheritance removed the known source of a
+        wrong id; this removes the trust, so the next source does not reopen it.
+
+        Two questions the kernel can answer about one pane: is this pane's own
+        process an ancestor of mine, and is this pane's terminal open on one of
+        my own descriptors. Either one confirms the claim.
+
+        **This function only ever CONFIRMS or defers — it never refutes.** The
+        claim it is asked about already names this pane, so a refusal would be
+        the verdict that licenses killing the pane, and the kernel readings
+        available here cannot carry that weight: a caller using the pane through
+        a nested pty, reparented out of the pane's ancestry, is attached to an
+        inner terminal and holds the pane's only on a descriptor the `/proc`-less
+        fallback scan may not reach — and that caller is in the pane. Codex
+        reproduced both shapes against real ptys in review of the first version,
+        which answered `False` for them.
+
+        Deferring costs nothing this guard needs. Every destructive helper acts
+        on an exact `False`, so an uncorroborated claim stays exactly as
+        blocking as the `True` it replaces, and the id this exists to distrust
+        is already absent from the frame's own jobs — the inheritance is cleared
+        where it is set, so a job reaches the no-pane rule and its `False` the
+        way a popup does. What is removed here is only the wrong `True`.
+        """
+        described = self.tmux(
+            [
+                "display-message",
+                "-p",
+                "-t",
+                pane_id,
+                "#{pane_dead}\t#{pane_pid}\t#{pane_tty}",
+            ]
+        )
+        if described.returncode != 0:
+            return None
+        fields = described.stdout.strip().split("\t")
+        if len(fields) != 3:
+            return None
+        dead, pid_field, pane_tty = (field.strip() for field in fields)
+        if dead != "0":
+            # An EXPLICIT live flag, not "not dead". A pane kept after its
+            # process exited reports a tty tmux has already closed and the
+            # kernel may have re-issued, and its root process is gone; an
+            # unrecognised flag is a tmux we do not understand. Neither field
+            # is evidence then, and there is nothing else on the row.
+            return None
+        pane_ttys = self._tty_names(pane_tty)
+        # Our own descriptors first, and without needing the process table: they
+        # cannot have been inherited from a pane we are not in, a detached child
+        # keeps the pane's pty open while losing the pane from its ancestry, and
+        # a helper can hold it on stderr alone. Asking for the ancestry first
+        # would discard this evidence whenever `ps` failed or ran out of hops —
+        # which is what an interactive caller in the agent pane has, and losing
+        # it turns an ordinary `chat` there into a focus (Codex, round 1).
+        if pane_ttys and (self._own_tty_names() & pane_ttys):
+            return True
+        ancestry = self.caller_ancestry()
+        if ancestry is None:
+            return None
+        pids, tty = ancestry
+        if pid_field.isdigit() and int(pid_field) in pids:
+            return True
+        # The nearest controlling terminal in the ancestry, compared in every
+        # spelling (`pane_tty` says `/dev/ttys001`, `ps` says `s001`). A caller
+        # attached to this pane's terminal is in it — and the comparison only
+        # ever CONFIRMS here, so the macOS spelling that would never match costs
+        # a deferral rather than a pane.
+        if tty is not None and pane_ttys and (self._tty_names(tty) & pane_ttys):
+            return True
+        return None
 
     #: How far to walk the caller's ancestry before giving up. A process in a pane
     #: is a child of that pane's shell, usually within two or three hops; a long
@@ -1939,6 +2080,21 @@ class Frame:
         self.tmux(["send-keys", "-t", pane_id, command, "Enter"])
 
     def _pane_has_micro(self, pane_id: str) -> bool:
+        """True when micro HOLDS the pane's terminal, not merely lives in it.
+
+        The steer that follows this answer types `set readonly true` and
+        `goto <line>` into the pane, so the question is which process will read
+        those keystrokes - the foreground one. A micro suspended with ctrl-z is
+        still a descendant of the pane while the shell owns the terminal, and
+        the scan below used to answer True for it, sending micro's own commands
+        to that shell as text.
+
+        tmux's `#{pane_current_command}` is already a foreground answer: it
+        names the process in the terminal's foreground group, which is why a
+        suspended micro reads back as the shell. The process walk is the
+        fallback for a micro under a wrapper the pane's command does not name,
+        and it now asks the same question the first branch does.
+        """
         current = self.tmux(
             ["display-message", "-p", "-t", pane_id, "#{pane_current_command}"]
         ).stdout.strip()
@@ -1947,10 +2103,77 @@ class Frame:
         pid = self.pane_pid(pane_id)
         if pid is None:
             return False
-        return any(
-            self._process_command_name(candidate) == "micro"
+        candidates = [
+            candidate
             for candidate in self._process_tree(pid)
-        )
+            if self._process_command_name(candidate) == "micro"
+        ]
+        if not candidates:
+            return False
+        # Only a KNOWN foreground group is evidence. An unreadable process table
+        # is not a reason to type into a pane whose reader is unknown: the steer
+        # it would authorise is keystrokes, and the fallback for refusing is a
+        # terminal editor that works.
+        foreground = self._pane_foreground_group(pid)
+        if foreground is None:
+            return False
+        groups = self._process_groups(candidates)
+        return any(groups.get(candidate) == foreground for candidate in candidates)
+
+    @staticmethod
+    def _pane_foreground_group(pid: int) -> int | None:
+        """The process group holding this process's terminal foreground.
+
+        `ps`, not `/proc`, for the same reason `caller_ancestry` uses it: this
+        package runs on macOS. `None` is UNKNOWN - ps refusing, and a process
+        with no controlling terminal, are both answers this must not read as a
+        group number. The second is spelled differently per platform, which is
+        why the guard is `> 0` and not `!= -1`: Linux reports `-1`, and macOS
+        reports `0` (measured on both, 2026-12-14).
+        """
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "tpgid=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        field = out.stdout.strip()
+        if out.returncode != 0 or not field.lstrip("-").isdigit():
+            return None
+        group = int(field)
+        return group if group > 0 else None
+
+    @staticmethod
+    def _process_groups(pids: list[int]) -> dict[int, int]:
+        """Each pid's process group, in one `ps` call rather than one each.
+
+        A pid missing from the answer is simply absent from the mapping: it
+        exited between the walk and here, which the caller reads as "not the
+        foreground group" - the same as any other process that is not it.
+
+        The comma form (`-o pid=,pgid=`) is deliberate and matches the rest of
+        the package. Cross-model review called it a BSD trap - that an empty
+        header swallows the rest of the argument, so macOS would return one
+        column and this would answer `{}` for every process. Measured on the
+        fleet's Mac instead of taken on faith: Darwin's `ps` prints both columns
+        for the comma form exactly as GNU does. Rejected on the measurement.
+        """
+        if not pids:
+            return {}
+        try:
+            out = subprocess.run(
+                ["ps", "-o", "pid=,pgid=", "-p", ",".join(str(pid) for pid in pids)],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        groups: dict[int, int] = {}
+        for row in out.stdout.splitlines():
+            fields = row.split()
+            if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():
+                groups[int(fields[0])] = int(fields[1])
+        return groups
 
     @staticmethod
     def _process_command_name(pid: int) -> str | None:
@@ -2363,6 +2586,15 @@ class Frame:
             "action": "terminal",
         }
 
+    def focus_pane(self, pane_id: str) -> bool:
+        """Focus `pane_id`, reporting whether tmux accepted the selection.
+
+        tmux refuses a pane that closed between a listing and here, and it says
+        so only in the return code - which every focus caller in this file used
+        to discard, reporting a focus that never happened.
+        """
+        return self.tmux(["select-pane", "-t", pane_id]).returncode == 0
+
     def current_chat(
         self, record: dict[str, Any], *, launch: bool = True
     ) -> dict[str, Any]:
@@ -2446,19 +2678,52 @@ class Frame:
                 # for an ATTACH too, and an attach carries no prompt — so a
                 # pending handoff was dropped without ever being delivered.
                 self.clear_sleep(record)
-                self.tmux(["select-pane", "-t", pane_id])
-                return {
+                focused = self.focus_pane(pane_id)
+                opened: dict[str, Any] = {
                     "session_id": record["id"],
                     "driver": driver.get("id"),
                     "opened": "agent-pane",
                 }
+                # `focused` and `say` appear only when the selection was
+                # REFUSED. A success returns exactly what it returned before, by
+                # design: these are pre-existing returns with their own callers
+                # and their own assertions, and widening a success shape was not
+                # the fault being fixed. Read it as `result.get("focused", True)`.
+                if not focused:
+                    opened["focused"] = False
+                    # Reported, NOT raised. The driver is already running in the
+                    # pane: an exception here would tell the caller nothing
+                    # happened, and a retry starts a second driver on the
+                    # conversation this one holds. The success shape is
+                    # deliberately unchanged - `opened` still says what was
+                    # opened - and the failure rides alongside it.
+                    opened["say"] = (
+                        f"The agent is running in pane {pane_id}, but tmux would "
+                        "not focus it; the window may have changed since. Switch "
+                        "to it yourself. The agent is not affected."
+                    )
+                return opened
             self.clear_sleep(record)
-            self.tmux(["select-pane", "-t", pane_id])
-            return {
+            focused = self.focus_pane(pane_id)
+            existing: dict[str, Any] = {
                 "session_id": record["id"],
                 "driver": driver.get("id"),
                 "opened": "existing-agent-pane",
             }
+            # Refusal-only, as above.
+            if not focused:
+                existing["focused"] = False
+                # Also reported rather than raised, for a different reason: this
+                # path mutates before it selects (`clear_sleep` has already
+                # written the record awake), so an exception would leave the
+                # caller believing nothing happened when something did. The
+                # agent itself is untouched either way.
+                existing["say"] = (
+                    f"The agent pane {pane_id} could not be focused; it may have "
+                    "closed. Rebuild the window with `hive-ide repair "
+                    f"--session-id={record['id']}`."
+                )
+            return existing
         if not launch:
             # Everything below LAUNCHES a driver and waits on it in the
             # foreground. The options modal's row advertises "focus the agent

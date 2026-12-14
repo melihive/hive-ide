@@ -1,0 +1,66 @@
+{
+  "gate": "tests/test_plan_steer_foreground.py tests/test_plan_pane_activation.py",
+  "note": "whether the plan-pane steer answers to the editor HOLDING the pane's terminal rather than any micro living under it",
+  "mutants": [
+    {
+      "name": "any micro in the tree is a reader again",
+      "file": "hive_ide/frame.py",
+      "old": "        return any(groups.get(candidate) == foreground for candidate in candidates)",
+      "new": "        return bool(candidates)"
+    },
+    {
+      "name": "a suspended micro's group is read as the foreground one",
+      "file": "hive_ide/frame.py",
+      "old": "        return any(groups.get(candidate) == foreground for candidate in candidates)",
+      "new": "        return any(groups.get(candidate) != foreground for candidate in candidates)"
+    },
+    {
+      "name": "an unknown foreground group authorises the steer",
+      "file": "hive_ide/frame.py",
+      "old": "        foreground = self._pane_foreground_group(pid)\n        if foreground is None:\n            return False",
+      "new": "        foreground = self._pane_foreground_group(pid)\n        if foreground is None:\n            return True"
+    },
+    {
+      "name": "a process with no controlling terminal reports group -1 as a group",
+      "file": "hive_ide/frame.py",
+      "old": "        group = int(field)\n        return group if group > 0 else None",
+      "new": "        group = int(field)\n        return group"
+    },
+    {
+      "name": "ps refusing is read as a foreground group of zero",
+      "file": "hive_ide/frame.py",
+      "old": "        if out.returncode != 0 or not field.lstrip(\"-\").isdigit():\n            return None",
+      "new": "        if not field.lstrip(\"-\").isdigit():\n            return None"
+    },
+    {
+      "name": "the group reader answers for pids it was not asked about",
+      "file": "hive_ide/frame.py",
+      "old": "            if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():\n                groups[int(fields[0])] = int(fields[1])",
+      "new": "            if len(fields) == 2 and fields[0].isdigit() and fields[1].isdigit():\n                groups[int(fields[1])] = int(fields[0])"
+    },
+    {
+      "name": "the pane's own command no longer settles a foreground micro",
+      "file": "hive_ide/frame.py",
+      "old": "        if current == \"micro\":\n            return True\n        pid = self.pane_pid(pane_id)",
+      "new": "        if False:\n            return True\n        pid = self.pane_pid(pane_id)"
+    },
+    {
+      "name": "a pane tmux will not name a pid for is steered anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        pid = self.pane_pid(pane_id)\n        if pid is None:\n            return False\n        candidates = [",
+      "new": "        pid = self.pane_pid(pane_id)\n        if pid is None:\n            return True\n        candidates = ["
+    },
+    {
+      "name": "the process table is read even with no micro to ask about",
+      "file": "hive_ide/frame.py",
+      "old": "        if not candidates:\n            return False\n        # Only a KNOWN foreground group is evidence.",
+      "new": "        if False:\n            return False\n        # Only a KNOWN foreground group is evidence."
+    },
+    {
+      "name": "a macOS zero foreground group is read as group zero",
+      "file": "hive_ide/frame.py",
+      "old": "        group = int(field)\n        return group if group > 0 else None",
+      "new": "        group = int(field)\n        return group if group != -1 else None"
+    }
+  ]
+}

@@ -4583,6 +4583,13 @@ def test_current_plan_preserves_shell_wrapped_live_micro(tmp_path, monkeypatch):
         "_process_command_name",
         lambda pid: "micro" if pid == 456 else "sh",
     )
+    # The wrapped micro HOLDS the terminal, which is what makes it a reader and
+    # this pane steerable. Before 2026-12-14 being a descendant was enough, and
+    # these pids are invented, so the evidence has to be invented with them:
+    # against the real process table pid 123 has no foreground group at all.
+    # `test_plan_steer_foreground.py` drives the real thing, suspension and all.
+    monkeypatch.setattr(frame, "_pane_foreground_group", lambda pid: 77)
+    monkeypatch.setattr(frame, "_process_groups", lambda pids: {456: 77})
 
     result = frame.current_plan(record)
 
@@ -6973,7 +6980,15 @@ def test_marker_only_without_a_pane_id_stays_unknown(tmp_path, monkeypatch):
 
 def test_the_agent_pane_itself_is_still_recognised(tmp_path, monkeypatch):
     """The guard must keep working where it matters: a caller running IN the agent
-    pane must never have that pane killed under it."""
+    pane must never have that pane killed under it.
+
+    The affirmative answer is now corroborated against the kernel, and this frame
+    names a server that does not exist — so the kernel half is held at "agrees"
+    and what this asserts is the environment half: the claim is read as being
+    about this pane and no other. The corroboration has its own file,
+    `tests/test_claimed_pane_corroboration.py`, including the shape that a real
+    in-pane caller has and the shapes that refuse a claim.
+    """
     frame = _verdict_frame(tmp_path)
     _caller_env(
         monkeypatch,
@@ -6981,6 +6996,7 @@ def test_the_agent_pane_itself_is_still_recognised(tmp_path, monkeypatch):
         TMUX_PANE="%16",
         HIVE_IDE_TMUX_SOCKET="hive-ide-next-aaaa1111",
     )
+    monkeypatch.setattr(frame, "caller_in_pane", lambda _pane_id: True)
 
     assert frame.pane_is_caller("%16") is True
     assert frame.pane_is_caller("%15") is False

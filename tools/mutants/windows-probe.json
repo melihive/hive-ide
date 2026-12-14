@@ -11,8 +11,8 @@
     {
       "name": "a failed listing is parsed instead of reported empty",
       "file": "hive_ide/frame.py",
-      "old": "        if result.returncode != 0:\n            return {}\n        rows: dict[str, str] = {}",
-      "new": "        if False:\n            return {}\n        rows: dict[str, str] = {}"
+      "old": "        if result.returncode != 0:\n            return None\n        rows: dict[str, str] = {}",
+      "new": "        if False:\n            return None\n        rows: dict[str, str] = {}"
     },
     {
       "name": "untagged windows are reported as sessions",

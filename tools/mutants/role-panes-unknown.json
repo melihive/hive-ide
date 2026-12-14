@@ -1,0 +1,54 @@
+{
+  "gate": "tests/test_role_panes_unknown.py tests/test_role_panes_lookup.py tests/test_windows_listing.py",
+  "note": "whether a LIVE window nobody could observe is distinguishable from an absent one, with absence preserved for a frame that is not there (the lease-restore path)",
+  "mutants": [
+    {
+      "name": "a live window nobody could read is reported as absent again",
+      "file": "hive_ide/frame.py",
+      "old": "                return {} if not self.exists() else None",
+      "new": "                return {}"
+    },
+    {
+      "name": "a stopped server is reported as unknown, stranding the lease",
+      "file": "hive_ide/frame.py",
+      "old": "                return {} if not self.exists() else None",
+      "new": "                return None"
+    },
+    {
+      "name": "the two failures are told apart the wrong way round",
+      "file": "hive_ide/frame.py",
+      "old": "                return {} if not self.exists() else None",
+      "new": "                return {} if self.exists() else None"
+    },
+    {
+      "name": "the fallback stops asking whether it could look at all",
+      "file": "hive_ide/frame.py",
+      "old": "            observed = self._windows_observed()\n            if observed is None:",
+      "new": "            observed = self.windows()\n            if False:"
+    },
+    {
+      "name": "a failed list-windows is read as a server with no windows",
+      "file": "hive_ide/frame.py",
+      "old": "        if result.returncode != 0:\n            return None\n        rows: dict[str, str] = {}",
+      "new": "        if result.returncode != 0:\n            return {}\n        rows: dict[str, str] = {}"
+    },
+    {
+      "name": "windows() starts answering None and breaks its own contract",
+      "file": "hive_ide/frame.py",
+      "old": "        observed = self._windows_observed()\n        return {} if observed is None else observed",
+      "new": "        return self._windows_observed()"
+    },
+    {
+      "name": "an absent session on a live server is reported as unobservable",
+      "file": "hive_ide/frame.py",
+      "old": "            window_id = observed.get(session_id)\n            if not window_id:\n                return {}",
+      "new": "            window_id = observed.get(session_id)\n            if not window_id:\n                return None"
+    },
+    {
+      "name": "a successful listing of a session with no roles is reported as unknown",
+      "file": "hive_ide/frame.py",
+      "old": "        return by_window.get(selected, {}) if selected else {}",
+      "new": "        return by_window.get(selected) if selected else None"
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "gate": "tests/test_claimed_pane_corroboration.py tests/test_repair_self_guard.py",
+  "note": "whether a CLAIMED $TMUX_PANE is corroborated against the kernel before it is believed; corroboration confirms or defers and never refutes",
+  "mutants": [
+    {
+      "name": "a claimed pane id is believed without asking the kernel",
+      "file": "hive_ide/frame.py",
+      "old": "        return self.caller_in_pane(pane_id)",
+      "new": "        return True"
+    },
+    {
+      "name": "the claim is read as being about any pane, not the one it names",
+      "file": "hive_ide/frame.py",
+      "old": "        if pane != pane_id:\n            return False",
+      "new": "        if False:\n            return False"
+    },
+    {
+      "name": "a claim the kernel could not confirm is believed anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        if tty is not None and pane_ttys and (self._tty_names(tty) & pane_ttys):\n            return True\n        return None",
+      "new": "        if tty is not None and pane_ttys and (self._tty_names(tty) & pane_ttys):\n            return True\n        return True"
+    },
+    {
+      "name": "an ancestor that IS this pane's process no longer corroborates the claim",
+      "file": "hive_ide/frame.py",
+      "old": "        if pid_field.isdigit() and int(pid_field) in pids:\n            return True",
+      "new": "        if False:\n            return True"
+    },
+    {
+      "name": "a descriptor held on this pane's terminal no longer corroborates the claim",
+      "file": "hive_ide/frame.py",
+      "old": "        if pane_ttys and (self._own_tty_names() & pane_ttys):\n            return True",
+      "new": "        if False:\n            return True"
+    },
+    {
+      "name": "the held descriptors are only consulted once the process table has been read",
+      "file": "hive_ide/frame.py",
+      "old": "        if pane_ttys and (self._own_tty_names() & pane_ttys):\n            return True\n        ancestry = self.caller_ancestry()\n        if ancestry is None:\n            return None",
+      "new": "        ancestry = self.caller_ancestry()\n        if ancestry is None:\n            return None\n        if pane_ttys and (self._own_tty_names() & pane_ttys):\n            return True"
+    },
+    {
+      "name": "the caller's own controlling terminal no longer corroborates the claim",
+      "file": "hive_ide/frame.py",
+      "old": "        if tty is not None and pane_ttys and (self._tty_names(tty) & pane_ttys):\n            return True",
+      "new": "        if False:\n            return True"
+    },
+    {
+      "name": "a pane that is not reported live is read as evidence anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        if dead != \"0\":",
+      "new": "        if False:"
+    },
+    {
+      "name": "an unrecognised live flag is read as live",
+      "file": "hive_ide/frame.py",
+      "old": "        if dead != \"0\":",
+      "new": "        if dead == \"1\":"
+    },
+    {
+      "name": "a pane that will not describe itself is read as confirming the claim",
+      "file": "hive_ide/frame.py",
+      "old": "        if described.returncode != 0:\n            return None",
+      "new": "        if described.returncode != 0:\n            return True"
+    },
+    {
+      "name": "a partial pane description is used anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        if len(fields) != 3:\n            return None",
+      "new": "        if False:\n            return None"
+    }
+  ]
+}

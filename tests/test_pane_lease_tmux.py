@@ -553,6 +553,17 @@ def test_rebuild_force_revokes_but_caller_guard_remains(pane, monkeypatch):
     monkeypatch.setenv("TMUX", f"{frame.socket_path()},123,0")
     monkeypatch.setenv("TMUX_PANE", result["pane_id"])
     monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", frame.socket)
+    # The claimed pane id is corroborated against the kernel, so the environment
+    # alone no longer makes this process that pane. This test is about the guard
+    # a caller IN the pane gets, so it supplies what a real one has: the pane's
+    # own process among its ancestors.
+    pane_pid = frame.tmux(
+        ["display-message", "-p", "-t", result["pane_id"], "#{pane_pid}"]
+    ).stdout.strip()
+    assert pane_pid.isdigit()
+    monkeypatch.setattr(
+        Frame, "caller_ancestry", lambda self, p=int(pane_pid): ([os.getpid(), p], None)
+    )
     assert frame.rebuild(record, force=True)["reason"] == "caller-inside-window"
     with pytest.raises(LeaseError) as error:
         frame.refresh_plan_pane(record, force=True)

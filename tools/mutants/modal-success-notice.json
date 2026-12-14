@@ -1,0 +1,66 @@
+{
+  "gate": "tests/test_modal_success_notice.py tests/test_ide_optionsmodal.py tests/test_focus_only_chat.py",
+  "note": "whether a successful row's message reaches the person who clicked it, and an ordinary success still closes silently",
+  "mutants": [
+    {
+      "name": "a successful row drops its message again",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        if ok:\n            return IdeNewModal._notice(detail.strip()) if detail.strip() else 0",
+      "new": "        if ok:\n            return 0"
+    },
+    {
+      "name": "an ordinary silent success grows a screen nobody asked for",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "            return IdeNewModal._notice(detail.strip()) if detail.strip() else 0",
+      "new": "            return IdeNewModal._notice(detail.strip())"
+    },
+    {
+      "name": "a trailing newline counts as a message",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "            return IdeNewModal._notice(detail.strip()) if detail.strip() else 0",
+      "new": "            return IdeNewModal._notice(detail.strip()) if detail else 0"
+    },
+    {
+      "name": "the notice reports a success as a failure",
+      "file": "hive_ide/newmodal.py",
+      "old": "        except Exception:\n            pass\n        return 0\n\n    @staticmethod\n    def _bail(message: str, detail: str = \"\") -> int:",
+      "new": "        except Exception:\n            pass\n        return 1\n\n    @staticmethod\n    def _bail(message: str, detail: str = \"\") -> int:"
+    },
+    {
+      "name": "the notice closes without waiting to be read",
+      "file": "hive_ide/newmodal.py",
+      "old": "        sys.stdout.write(f\"\\n  {M.DIM}(press any key to close){M.RST}{M.EL}\")\n        sys.stdout.flush()\n        try:\n            if termios and tty and sys.stdin.isatty():\n                fd = sys.stdin.fileno()\n                saved = termios.tcgetattr(fd)\n                tty.setcbreak(fd)\n                try:\n                    os.read(fd, 1)\n                finally:\n                    termios.tcsetattr(fd, termios.TCSADRAIN, saved)\n        except Exception:\n            pass\n        return 0",
+      "new": "        sys.stdout.flush()\n        return 0"
+    },
+    {
+      "name": "the chat row suppresses its own output again",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    # `--quiet` was throwing it away before the modal could.\n                    \"chat\",",
+      "new": "                    # `--quiet` was throwing it away before the modal could.\n                    \"--quiet\",\n                    \"chat\","
+    },
+    {
+      "name": "every row stops suppressing its output",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        if action == \"plan\":\n            return IdeNewModal._cli(\n                skill_dir,\n                [\n                    \"--quiet\",\n                    \"plan\",",
+      "new": "        if action == \"plan\":\n            return IdeNewModal._cli(\n                skill_dir,\n                [\n                    \"plan\","
+    },
+    {
+      "name": "chat leaves the quiet-success list and prints its whole payload",
+      "file": "hive_ide/cli.py",
+      "old": "QUIET_SUCCESS_COMMANDS = frozenset(\n    {\n        \"chat\",",
+      "new": "QUIET_SUCCESS_COMMANDS = frozenset(\n    {"
+    },
+    {
+      "name": "a row other than chat stops suppressing its output",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    \"--quiet\",\n                    \"plan-set\",",
+      "new": "                    \"plan-set\","
+    },
+    {
+      "name": "the scratchpad row stops suppressing its output",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                [\"--quiet\", \"scratchpad\", f\"--session-id={session_id}\", *socket_args],",
+      "new": "                [\"scratchpad\", f\"--session-id={session_id}\", *socket_args],"
+    }
+  ]
+}

@@ -228,10 +228,19 @@ def test_a_popup_on_a_cleared_frame_is_read_as_a_popup(tmp_path):
         with pytest.MonkeyPatch.context() as patch:
             for key, value in inherited_env.items():
                 patch.setenv(key, value)
-            assert frame.pane_is_caller(pane) is True, (
-                "this is the reported defect; if it no longer reproduces, the "
-                "test below is not proving anything"
-            )
+            # The reported defect, at the layer this test is about: the job
+            # claims to BE a real pane of this server. If that stops
+            # reproducing, the assertion after the clearing proves nothing.
+            assert frame.caller_pane() == pane
+            assert frame.caller_server() is True
+            # It no longer SURVIVES as a verdict, which is the second layer:
+            # `pane_is_caller` corroborates a claimed pane against the kernel,
+            # and this process is in no pane of this server. False (the
+            # terminal it is attached to is some other one) and None (no
+            # terminal anywhere in its ancestry, as under an agent harness)
+            # are both refusals; neither is the True that stopped the repair.
+            assert frame.caller_in_pane(pane) is not True
+            assert frame.pane_is_caller(pane) is not True
 
         frame._normalize_frame_environment()
 

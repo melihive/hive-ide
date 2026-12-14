@@ -5,8 +5,8 @@
     {
       "name": "no terminal anywhere is read as OUTSIDE, so a double-forked process may kill its own pane",
       "file": "hive_ide/frame.py",
-      "old": "        if tty is None:\n            return None",
-      "new": "        if tty is None:\n            return True"
+      "old": "        if tty is None:\n            return None, True",
+      "new": "        if tty is None:\n            return True, True"
     },
     {
       "name": "an ancestor that IS a pane's process no longer counts as inside",
@@ -17,9 +17,8 @@
     {
       "name": "an unlistable server is read as outside rather than unknown",
       "file": "hive_ide/frame.py",
-      "old": "        if listing.returncode != 0:\n            return None\n        pane_pids",
-      "new": "        if listing.returncode != 0:\n            return True\n        pane_pids",
-      "anchor_drifted": 0
+      "old": "        if listing.returncode != 0:\n            return None, False",
+      "new": "        if listing.returncode != 0:\n            return True, True"
     },
     {
       "name": "the terminal comparison drops the macOS spelling, so it can never match",
@@ -30,16 +29,14 @@
     {
       "name": "the kernel evidence is ignored, so the guard refuses as before",
       "file": "hive_ide/frame.py",
-      "old": "            return False if self.caller_outside_panes() is True else None",
-      "new": "            return None",
-      "anchor_drifted": 0
+      "old": "            return False if self.caller_in_no_pane() is True else None",
+      "new": "            return None"
     },
     {
       "name": "unknown kernel evidence is treated as a verdict",
       "file": "hive_ide/frame.py",
-      "old": "            return False if self.caller_outside_panes() is True else None",
-      "new": "            return False",
-      "anchor_drifted": 0
+      "old": "            return False if self.caller_in_no_pane() is True else None",
+      "new": "            return False"
     },
     {
       "name": "an incomplete walk returns partial evidence instead of unknown",

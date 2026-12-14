@@ -727,10 +727,14 @@ def cmd_pane_focus(args: argparse.Namespace) -> dict[str, Any]:
     lease = LeaseStore(store).live(record["id"])
     pane = (frame.role_panes(record["id"]) or {}).get(lease["role"]) if lease else None
     if pane:
-        frame.tmux(["select-pane", "-t", pane])
+        # `bool(pane)` answered "there is a pane to focus", not "the pane was
+        # focused", and the two part company exactly when the pane closed
+        # between the listing and here. Same helper as `current_chat`.
+        focused = frame.focus_pane(pane)
     else:
         frame.tmux(["display-message", "No leased pane in this session."])
-    return {"session_id": record["id"], "focused": bool(pane), "pane_id": pane}
+        focused = False
+    return {"session_id": record["id"], "focused": focused, "pane_id": pane}
 
 
 def cmd_current_plan(args: argparse.Namespace) -> dict[str, Any]:

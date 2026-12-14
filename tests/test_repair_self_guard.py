@@ -142,6 +142,8 @@ def live(tmp_path, monkeypatch):
         assert roles is not None and set(roles) == {"sidebar", "agent", "plan"}
         _wait_panes_started(frame, record["id"])
 
+        real_ancestry = Frame.caller_ancestry
+
         def identity(*, pane: str | None, marker: str | None, tmux: str | None) -> None:
             for key, value in (
                 ("TMUX_PANE", pane),
@@ -152,6 +154,38 @@ def live(tmp_path, monkeypatch):
                     monkeypatch.delenv(key, raising=False)
                 else:
                     monkeypatch.setenv(key, value)
+            # Claiming a pane in the environment is no longer enough to BE it:
+            # `pane_is_caller` corroborates the claim against the kernel, because
+            # `$TMUX_PANE` is an ordinary variable a frame can inherit from a
+            # terminal it was never in — which is the whole defect
+            # `caller_in_pane` exists to catch, and this test process is exactly
+            # that shape. A test that claims a pane means a caller really in it,
+            # so the fixture supplies what a real one has: the pane's own process
+            # among its ancestors, with the real pid (the same stand-in as
+            # `test_a_caller_that_kept_only_the_marker_inside_a_pane_defers`).
+            #
+            # A pane this server cannot describe keeps the real reading: nothing
+            # about it can be corroborated either way, and the tests that claim
+            # one are asserting that.
+            described = (
+                frame.tmux(["display-message", "-p", "-t", pane, "#{pane_pid}"])
+                if pane
+                else None
+            )
+            pane_pid = (
+                described.stdout.strip()
+                if described is not None and described.returncode == 0
+                else ""
+            )
+            monkeypatch.setattr(
+                Frame,
+                "caller_ancestry",
+                (
+                    (lambda self, p=int(pane_pid): ([os.getpid(), p], None))
+                    if pane_pid.isdigit()
+                    else real_ancestry
+                ),
+            )
 
         def inside(role: str) -> str:
             pane_id = frame.role_panes(record["id"])[role]
@@ -273,6 +307,12 @@ def test_caller_identity_truth_table(
         else:
             monkeypatch.setenv(key, value)
     monkeypatch.setattr(frame, "pane_ids", lambda _window_id: ["%2", "%3"])
+    # This table is about the ENVIRONMENT evidence, so the kernel corroboration
+    # of a claimed pane is held constant at "agrees": there is no tmux server
+    # behind this frame to describe a pane or place the caller under one. What
+    # the corroboration itself answers, and the shapes where it refuses a claim
+    # this table reads as "inside", is `tests/test_claimed_pane_corroboration.py`.
+    monkeypatch.setattr(frame, "caller_in_pane", lambda _pane_id: True)
 
     assert frame.caller_server() is server
     assert frame.caller_location("@7") is location

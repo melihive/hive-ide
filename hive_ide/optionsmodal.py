@@ -76,6 +76,22 @@ class IdeOptionsModal:
         ]
 
     @staticmethod
+    def _after_command(action: str, ok: bool, detail: str) -> int:
+        """What the modal does once a row's command has run.
+
+        A success with something to say SHOWS it; a success with nothing to say
+        closes silently, as every row did before. Separate from `main` because
+        the loop there needs a terminal, and this is the part that decides
+        whether the person ever reads what the command reported.
+        """
+        if ok:
+            return IdeNewModal._notice(detail.strip()) if detail.strip() else 0
+        return IdeNewModal._bail(
+            f"Could not run session action {action!r}.",
+            detail or "command failed without output.",
+        )
+
+    @staticmethod
     def _command(
         skill_dir: Path,
         session_id: str,
@@ -92,7 +108,12 @@ class IdeOptionsModal:
             return IdeNewModal._cli(
                 skill_dir,
                 [
-                    "--quiet",
+                    # NOT `--quiet`, unlike every other row. `chat` is in
+                    # `QUIET_SUCCESS_COMMANDS`, so without it the CLI prints the
+                    # result's `say` and nothing else - one line, no JSON - and
+                    # that line is the whole point: focusing an agent pane with
+                    # no agent in it has something to tell the person, and
+                    # `--quiet` was throwing it away before the modal could.
                     "chat",
                     f"--session-id={session_id}",
                     *socket_args,
@@ -656,12 +677,7 @@ class IdeOptionsModal:
                     ok, detail = IdeOptionsModal._command(
                         skill_dir, session_id, action, name=name
                     )
-                if ok:
-                    return 0
-                return IdeNewModal._bail(
-                    f"Could not run session action {action!r}.",
-                    detail or "command failed without output.",
-                )
+                return IdeOptionsModal._after_command(action, ok, detail)
         finally:
             sys.stdout.write("\x1b[?25h")
             termios.tcsetattr(fd, termios.TCSADRAIN, saved)
