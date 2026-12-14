@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -54,41 +55,46 @@ def _wait_for(predicate, timeout: float | None = None):
 def editor(tmp_path):
     """A program really called `micro` that holds the terminal it was started in.
 
-    A copy of `sleep`, not a script: `/proc/<pid>/comm` and `ps -o comm=` report
-    the EXECUTABLE's name, so a `#!/bin/sh` wrapper called micro would be read
-    as `sh` - and the production code matches on that name.
+    A SYMLINK to `sleep`, and neither a script nor a copy. The production code
+    matches on the executable name the kernel reports, so a `#!/bin/sh` wrapper
+    called micro would be read as `sh`; a copy of a system binary dies on macOS,
+    where the copy loses the signature and the kernel SIGKILLs it on exec
+    (measured on the fleet's Mac: a copied `/bin/sleep` returned -9, so no micro
+    ever appeared in the pane and the release runner's macOS legs failed on the
+    evidence rather than the behaviour). A symlink execs the signed original and
+    still reports the LINK's name - `/proc/<pid>/comm` on Linux and `ps -o comm=`
+    on Darwin both name the path that was invoked, measured on both.
 
-    It was a copy of `cat` until 2026-12-14, chosen to sit READING the terminal.
-    On the release runner that stand-in both failed to appear and, once,
-    appeared and then went: a program whose whole job is its standard input can
-    end on an input event the test never meant to send, and the shell it is
-    typed into discards pending input when readline takes the terminal (readline
-    sets termios with TCSAFLUSH), so the keystrokes and the process lifetime
-    were both at the mercy of the same race. `sleep 600` cannot end early, and
-    nothing the production code reads can tell the two apart: it matches the
-    command NAME, the process group and the terminal's foreground group, never
-    what the process does with its input.
+    `sleep`, not `cat`: a program whose whole job is its standard input can end
+    on an input event the test never meant to send, and the shell it is typed
+    into discards pending input when readline takes the terminal (termios with
+    TCSAFLUSH). Nothing the production code reads can tell the two apart - it
+    matches the command NAME, the process group and the terminal's foreground
+    group, never what the process does with its input.
     """
     source = shutil.which("sleep")
     if source is None:
         pytest.skip("sleep is unavailable")
     binary = tmp_path / "bin" / "micro"
     binary.parent.mkdir(parents=True)
-    # `copy`, not `copy2`: copy2 also copies the metadata, and on macOS a system
-    # binary carries flags and extended attributes an ordinary user may not
-    # reproduce - the release runner answered `PermissionError: [Errno 1]
-    # Operation not permitted` on all three of these tests while Linux was fine.
-    # The contents and the executable bit are the whole of what this needs.
-    shutil.copy(source, binary)
-    binary.chmod(0o755)
+    binary.symlink_to(source)
+    # The fixture states its own assumption: if this platform reports the
+    # target's name instead of the link's, every assertion below would be
+    # measuring the wrong process, and saying so is better than failing deep in
+    # a pane.
     try:
-        proof = subprocess.run(
-            [str(binary), "0"], capture_output=True, text=True, timeout=30
-        )
+        proof = subprocess.Popen([str(binary), "30"])
     except OSError as exc:                                  # noqa: BLE001
         pytest.skip(f"the stand-in editor cannot be executed here: {exc}")
-    if proof.returncode != 0:
-        pytest.skip(f"the stand-in editor refused to run: {proof.stderr.strip()}")
+    try:
+        reported = _wait_for(lambda: _command_name(proof.pid), timeout=10.0)
+        if reported != "micro":
+            pytest.skip(
+                f"this platform reports the stand-in as {reported!r}, not 'micro'"
+            )
+    finally:
+        proof.kill()
+        proof.wait()
     return binary
 
 
@@ -159,12 +165,32 @@ def _start_editor(frame, pane_id: str, editor) -> None:
     )
 
 
+def _command_name(pid: int) -> str | None:
+    """The executable name behind a pid, on this platform.
+
+    The test asks the KERNEL whether the editor is still there; it cannot ask
+    production's `_process_command_name`, which reads `/proc/<pid>/comm` and
+    `/proc/<pid>/cmdline` and so answers `None` for everything on macOS. That
+    is a real gap in the fallback walk - on macOS `_pane_has_micro` rests
+    entirely on the pane's own command - and it is tracked as its own task
+    rather than patched from a test. Darwin's `ps -o comm=` prints the whole
+    path, so it is reduced to a name here the way `/proc/<pid>/comm` already is.
+    """
+    if sys.platform != "darwin":
+        return Frame._process_command_name(pid)
+    probe = subprocess.run(
+        ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=10
+    )
+    reported = probe.stdout.strip()
+    return Path(reported).name if reported else None
+
+
 def _micro_pids(frame, pane_id: str) -> list[int]:
     pid = frame.pane_pid(pane_id)
     return [
         candidate
         for candidate in frame._process_tree(pid)
-        if Frame._process_command_name(candidate) == "micro"
+        if _command_name(candidate) == "micro"
     ]
 
 
