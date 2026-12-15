@@ -207,9 +207,15 @@ def test_focus_only_still_raises_rather_than_reporting(store, monkeypatch):
 
     The modal reads `ok` to decide whether to close itself, and this path
     neither launches nor writes - an error is the honest shape.
+
+    An UNSETTLED caller verdict, which is what that path now requires: an idle
+    agent pane the caller is provably standing outside of is WOKEN by a
+    focus-only `chat` (the respawn runs in the pane, over tmux), and a wake that
+    tmux then will not focus is reported rather than raised, like the other two
+    launching returns. What stayed is the pane this caller may not touch.
     """
     record = _session(store)
-    _agent_pane(monkeypatch, _Tmux(current="bash", selects=False))
+    _agent_pane(monkeypatch, _Tmux(current="bash", selects=False), caller=None)
 
     with pytest.raises(HiveIdeError) as raised:
         Frame(store, socket="sock").current_chat(record, launch=False)
@@ -218,8 +224,9 @@ def test_focus_only_still_raises_rather_than_reporting(store, monkeypatch):
 
 
 def test_focus_only_returns_its_unchanged_success_shape(store, monkeypatch):
+    """The same return, reached the same way: an unprovable pane, focused."""
     record = _session(store)
-    _agent_pane(monkeypatch, _Tmux(current="bash"))
+    _agent_pane(monkeypatch, _Tmux(current="bash"), caller=None)
 
     result = Frame(store, socket="sock").current_chat(record, launch=False)
 

@@ -2600,9 +2600,10 @@ class Frame:
     ) -> dict[str, Any]:
         """Focus the session's agent pane, or start its driver here.
 
-        `launch=False` asks for the first only: focus what exists and refuse
-        rather than running a driver in this terminal. For a caller whose
-        terminal is not its own — the options modal's popup, a hook, any job.
+        `launch=False` forbids the second only: the driver may still be
+        relaunched in the session's own agent pane over tmux - which is what
+        waking a sleeping session is - but never in THIS terminal. For a caller
+        whose terminal is not its own: the options modal's popup, a hook, a job.
         """
         driver = record.get("driver") or {}
         argv = self._agent_argv(record)
@@ -2624,24 +2625,42 @@ class Frame:
                 ["display-message", "-p", "-t", pane_id, "#{pane_current_command}"]
             ).stdout.strip()
             if self.is_shell_agent_pane(record, current):
-                # BEFORE the respawn, not after it. `respawn_agent` is a LAUNCH:
-                # `-k` kills whatever the pane holds and starts a driver in its
-                # place. A focus-only caller asked for neither, and the shell it
-                # would kill may be one the person is using.
+                # `respawn_agent` relaunches the driver IN THE AGENT PANE,
+                # over tmux. Nothing starts in the caller's own terminal, so a
+                # focus-only caller may take this path - and it must: waking a
+                # sleeping session from the options modal IS this respawn, and
+                # the row is the only way a person has to wake one without
+                # typing `hive-ide chat` into the pane themselves.
                 #
-                # Codex's review caught this in the first version, which called
-                # `respawn_agent` first and consulted `launch` only afterwards.
-                # It looked harmless under the test above, because a forced
-                # `True` verdict makes `respawn_agent` refuse on its own — and
-                # that is exactly what hid it. In the ORDINARY popup case the
-                # verdict is correctly `False`, the refusal never fires, and the
-                # modal’s "focus the agent pane" was killing the pane’s shell
-                # and starting a driver in it.
+                # What `launch=False` forbids is the FOREGROUND launch at the
+                # bottom of this method, which inside `display-popup` starts a
+                # driver in the popup and holds it for as long as the agent
+                # lives. That guard is still below, untouched.
                 #
-                # No `clear_sleep` on this path either: the two launching paths
-                # clear it because an agent is running when they return, and
-                # this one would be recording an agent that is not.
-                if not launch:
+                # 4.1.0 blocked this respawn as well, and that shipped: every
+                # sleeping session answered the chat row with "the pane is
+                # focused, but no agent is running in it", and `repair` leaves a
+                # sleeping session's exited driver pane alone by design, so the
+                # only way back was to type the command into the pane by hand.
+                #
+                # `respawn_agent` refuses unless the pane is provably NOT the
+                # caller's, and refuses before it kills anything, so an
+                # unsettled verdict still costs the pane's shell nothing.
+                if not self.respawn_agent(record, pane_id):
+                    if launch:
+                        # Relaunching kills the pane's shell, which may be this
+                        # very terminal: the caller's location is not settled.
+                        raise UsageError(
+                            "The agent pane is idle but this command may be "
+                            "running inside it; run `hive-ide chat` from another "
+                            "pane or a plain terminal to relaunch the agent."
+                        )
+                    # A focus-only caller cannot relaunch what it cannot prove it
+                    # is standing outside of. Focus what is there and say so,
+                    # rather than killing a pane that may be the person's own.
+                    #
+                    # No `clear_sleep` on this return: it leaves no agent
+                    # running, and the record must not say otherwise.
                     focused = self.tmux(["select-pane", "-t", pane_id])
                     if focused.returncode != 0:
                         # The pane closed between the listing and here. The modal
@@ -2650,7 +2669,7 @@ class Frame:
                         # an unchanged screen. (Codex round 1. The two launching
                         # paths share this gap: those are pre-existing returns
                         # with their own callers, left alone deliberately rather
-                        # than widened on the way past — the plan carries it.)
+                        # than widened on the way past - the plan carries it.)
                         raise HiveIdeError(
                             focused.stderr.strip()
                             or f"Could not focus the agent pane {pane_id}."
@@ -2665,14 +2684,6 @@ class Frame:
                             "it. Run `hive-ide chat` from that pane to start one."
                         ),
                     }
-                if not self.respawn_agent(record, pane_id):
-                    # Relaunching kills the pane's shell, which may be this very
-                    # terminal: the caller's location is not settled.
-                    raise UsageError(
-                        "The agent pane is idle but this command may be running "
-                        "inside it; run `hive-ide chat` from another pane or a "
-                        "plain terminal to relaunch the agent."
-                    )
                 # The handoff is consumed by `respawn_agent`, which knows what
                 # the command it launched carried. Clearing it here cleared it
                 # for an ATTACH too, and an attach carries no prompt — so a

@@ -194,7 +194,11 @@ def test_the_cli_really_prints_that_sentence_without_quiet(tmp_path, capsys, mon
             self.stderr = ""
 
     monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
-    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
+    # Unknown, not False. An idle agent pane the caller is provably standing
+    # outside of is WOKEN by this row, and a woken pane has no such sentence to
+    # print; the sentence belongs to the pane a focus-only caller may not kill,
+    # which is the one whose verdict never settled.
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: None)
     monkeypatch.setattr(
         Frame,
         "tmux",
