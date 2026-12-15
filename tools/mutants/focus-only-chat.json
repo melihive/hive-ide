@@ -1,6 +1,36 @@
 {
   "gate": "tests/test_focus_only_chat.py",
-  "note": "The options modal's `chat` row says it focuses the agent pane, and ran a command that falls through to launching a driver in the foreground whenever the caller's verdict says it IS that pane - inside display-popup, that is a driver starting in the popup. The second layer of the inherited-TMUX_PANE fix: the caller states its intent instead of the frame guessing from an identity it cannot settle. Covers the flag's effect on each branch, the launch that must still work, the three-state panes answer in the refusal, and the wiring from the modal's argv through the CLI to the frame. Round 2 after Codex: the respawn is gated on the flag rather than relied on to refuse itself, a refused selection is not reported as focus, and a focus-only request never reaches the CLI's launch preparation.",
+  "note": "The options modal's `chat` row says it focuses the agent pane, and ran a command that falls through to launching a driver in the foreground whenever the caller's verdict says it IS that pane - inside display-popup, that is a driver starting in the popup. The second layer of the inherited-TMUX_PANE fix: the caller states its intent instead of the frame guessing from an identity it cannot settle. Covers the flag's effect on each branch, the launch that must still work, the three-state panes answer in the refusal, and the wiring from the modal's argv through the CLI to the frame. Round 2 after Codex: the respawn is gated on the flag rather than relied on to refuse itself, a refused selection is not reported as focus, and a focus-only request never reaches the CLI's launch preparation. Round 3, after 4.1.0 shipped the flag blocking too much: `launch=False` forbids a driver started in the CALLER's terminal, not one started in the session's own agent pane over tmux - which is what waking a sleeping session from the row is. Three mutants retired with their reasons; four added to hold the wake, the unprovable-pane refusal on both sides, and the record that must not stay asleep behind a running driver. Round 4, answering Codex on the restoration itself: the focus-only policy moved into `_focus_only_wake`, which wakes only a SLEEPING pane with nothing live under it, under the store's re-entrant mutation lock, re-canonicalizing a stale argv on the way and confirming the launch before it clears the sleep flag. Four mutants retired with their anchors; eleven added, one per guard.",
+  "retired": [
+    {
+      "name": "focus-only-also-wakes-the-session",
+      "reason": "the behaviour this killed for is now the required one: a focus-only `chat` DOES wake a sleeping session, in the session's own agent pane. Replaced by `shell-branch-never-wakes`, which kills on its absence."
+    },
+    {
+      "name": "shell-branch-ignores-the-flag",
+      "reason": "the shell branch no longer forks on the flag: both callers attempt the respawn, and the flag only chooses what happens when it refuses. Replaced by `focus-only-raises-instead-of-focusing` and `a-launching-caller-stops-warning`."
+    },
+    {
+      "name": "shell-branch-refuses-every-launch",
+      "reason": "same anchor, same reason: there is no `if not launch:` left in the shell branch to force."
+    },
+    {
+      "name": "shell-branch-never-wakes",
+      "reason": "its anchor moved: the shell branch now delegates the focus-only policy to `_focus_only_wake`, and a `not launch` forced at the old position is inert there. Replaced by `focus-only-never-wakes`."
+    },
+    {
+      "name": "focus-only-raises-instead-of-focusing",
+      "reason": "the `if launch:` fork it mutated is gone with the delegation. Replaced by `an-unprovable-pane-is-killed-anyway`."
+    },
+    {
+      "name": "a-launching-caller-stops-warning",
+      "reason": "same anchor, same reason. Replaced by `the-launching-refusal-never-fires`."
+    },
+    {
+      "name": "a-woken-session-stays-asleep-on-disk",
+      "reason": "the focus-only wake clears sleep inside the lock now, at its own line. Replaced by `a-woken-session-stays-asleep-on-disk-2`."
+    }
+  ],
   "mutants": [
     {
       "name": "focus-branch-ignores-the-flag",
@@ -52,17 +82,10 @@
       "why": "erases the could-not-look answer at the source, which is how the refusal learns to lie"
     },
     {
-      "name": "focus-only-also-wakes-the-session",
-      "file": "hive_ide/frame.py",
-      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "new": "                if not launch:\n                    self.clear_sleep(record)\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "why": "records an awake agent for a pane that holds a shell: the one thing this path deliberately does not do"
-    },
-    {
       "name": "driverless-pane-claims-an-agent",
       "file": "hive_ide/frame.py",
-      "old": "                        \"agent_running\": False,",
-      "new": "                        \"agent_running\": True,",
+      "old": "            \"agent_running\": False,",
+      "new": "            \"agent_running\": True,",
       "why": "the caller reads this to decide whether to tell the user to start one"
     },
     {
@@ -80,24 +103,10 @@
       "why": "proves the negative assertion observes the plan row rather than passing by construction"
     },
     {
-      "name": "shell-branch-ignores-the-flag",
-      "file": "hive_ide/frame.py",
-      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "new": "                if False:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "why": "the first version's ordering: a focus-only caller reaches respawn_agent, which kills the pane's shell with -k and starts a driver in it"
-    },
-    {
-      "name": "shell-branch-refuses-every-launch",
-      "file": "hive_ide/frame.py",
-      "old": "                if not launch:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "new": "                if True:\n                    focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
-      "why": "costs the ordinary relaunch of a pane whose agent exited, which is what chat is for"
-    },
-    {
       "name": "focus-ignores-a-failed-selection",
       "file": "hive_ide/frame.py",
-      "old": "                    if focused.returncode != 0:",
-      "new": "                    if False:",
+      "old": "        focused = self.tmux([\"select-pane\", \"-t\", pane_id])\n        if focused.returncode != 0:",
+      "new": "        focused = self.tmux([\"select-pane\", \"-t\", pane_id])\n        if False:",
       "why": "reports a focus that tmux refused, so the modal closes onto an unchanged screen"
     },
     {
@@ -113,6 +122,83 @@
       "old": "        ).current_chat(record, launch=False)",
       "new": "        ).current_chat(record, launch=True)",
       "why": "the early return would hand the frame the opposite of what the caller asked for"
+    },
+    {
+      "name": "focus-only-never-wakes",
+      "file": "hive_ide/frame.py",
+      "old": "            if (fresh.get(\"sleep\") or {}).get(\"state\") != \"sleeping\":\n                return self._focused_idle_pane(fresh, pane_id)",
+      "new": "            if True:\n                return self._focused_idle_pane(fresh, pane_id)",
+      "why": "the 4.1.0 regression, exactly: no sleeping session can be woken from the row, and the only way back is typing the command into the pane by hand"
+    },
+    {
+      "name": "an-awake-persons-pane-is-taken",
+      "file": "hive_ide/frame.py",
+      "old": "            if (fresh.get(\"sleep\") or {}).get(\"state\") != \"sleeping\":\n                return self._focused_idle_pane(fresh, pane_id)",
+      "new": "            if False:\n                return self._focused_idle_pane(fresh, pane_id)",
+      "why": "a popup kills the shell of an awake session's agent pane, which may be one the person went on to use"
+    },
+    {
+      "name": "a-live-driver-under-the-shell-is-ignored",
+      "file": "hive_ide/frame.py",
+      "old": "            if self._agent_shell_has_live_driver_child(fresh):",
+      "new": "            if False:",
+      "why": "a driver the pane's own command does not name - under a wrapper, or any driver reported as its launching shell - is killed by the row"
+    },
+    {
+      "name": "an-unreadable-tree-permits-the-kill",
+      "file": "hive_ide/repair.py",
+      "old": "        pane_pid = self.frame.agent_pane_pid(record)\n        if pane_pid is None:\n            return True",
+      "new": "        pane_pid = self.frame.agent_pane_pid(record)\n        if pane_pid is None:\n            return False",
+      "why": "unknown is not a verdict: a tree the frame cannot read becomes permission to replace whatever is in the pane"
+    },
+    {
+      "name": "the-wake-runs-outside-the-lock",
+      "file": "hive_ide/frame.py",
+      "old": "        with self.store.mutation_lock():\n            fresh = self.store.find_session(record[\"id\"])",
+      "new": "        if True:\n            fresh = self.store.find_session(record[\"id\"])",
+      "why": "two rows clicked at once both respawn the same pane: the second kills the first's driver and the one-shot prompt is delivered twice"
+    },
+    {
+      "name": "an-unprovable-pane-is-killed-anyway",
+      "file": "hive_ide/frame.py",
+      "old": "            if not self.respawn_agent(fresh, pane_id):\n                # An unsettled verdict",
+      "new": "            if False:\n                # An unsettled verdict",
+      "why": "a refused respawn is reported as a wake: sleep is cleared and the row says `agent-pane` with nothing launched"
+    },
+    {
+      "name": "sleep-cleared-before-the-launch-is-confirmed",
+      "file": "hive_ide/frame.py",
+      "old": "            self._confirm_agent_launch(pane_id)\n            self.clear_sleep(fresh)",
+      "new": "            self.clear_sleep(fresh)\n            self._confirm_agent_launch(pane_id)",
+      "why": "a driver that exits at launch leaves the record awake with nothing running in the pane"
+    },
+    {
+      "name": "a-woken-session-stays-asleep-on-disk-2",
+      "file": "hive_ide/frame.py",
+      "old": "            self._confirm_agent_launch(pane_id)\n            self.clear_sleep(fresh)",
+      "new": "            self._confirm_agent_launch(pane_id)",
+      "why": "the driver is running but the record still says sleeping, so the sidebar marker and the next row clicked both read it as asleep"
+    },
+    {
+      "name": "the-launching-refusal-never-fires",
+      "file": "hive_ide/frame.py",
+      "old": "                if not self.respawn_agent(record, pane_id):",
+      "new": "                if False:",
+      "why": "a launching caller that may be standing in the pane stops being warned and is told the agent was started when it was not"
+    },
+    {
+      "name": "a-stale-launch-is-never-recanonicalized",
+      "file": "hive_ide/frame.py",
+      "old": "            fresh = self._canonicalize_launch_argv(fresh)",
+      "new": "            fresh = fresh",
+      "why": "the row wakes a stale record on the argv it stored - for a Codex session, a house flag with no conversation reference at all"
+    },
+    {
+      "name": "another-program-is-substituted",
+      "file": "hive_ide/frame.py",
+      "old": "        if (\n            list(driver_record.get(\"launch_argv\") or [])[:1]\n            == list(canonical.get(\"launch_argv\") or [])[:1]\n        ):",
+      "new": "        if True:",
+      "why": "a wrapper's `/custom/claude` is replaced by the bundled `claude`, and the next reconcile lets the bundled probe delete the live conversation behind it"
     }
   ]
 }

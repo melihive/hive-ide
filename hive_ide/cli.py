@@ -2445,9 +2445,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--focus-only",
         action="store_true",
         help=(
-            "Only focus the agent pane: refuse rather than starting a driver in"
-            " this terminal. For a caller whose terminal is not its own, such as"
-            " the options modal's popup."
+            "Never start a driver in THIS terminal. The session's own agent"
+            " pane is still relaunched when its driver has exited - that is"
+            " what waking a sleeping session is, and it happens over tmux. For"
+            " a caller whose terminal is not its own: the options modal's popup."
         ),
     )
     current_chat.set_defaults(handler=cmd_current_chat)

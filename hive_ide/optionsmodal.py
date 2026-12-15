@@ -36,7 +36,7 @@ class IdeOptionsModal:
         (
             "Open",
             [
-                ("chat", "chat", "focus the agent pane"),
+                ("chat", "chat", "focus the agent pane, waking a sleeper"),
                 ("plan", "plan pane", "open or focus the plan pane"),
                 ("plan-modal", "plan modal", "open the plan in a popup"),
                 ("tasks-modal", "tasks modal", "open tasks at first unfinished"),
@@ -117,10 +117,12 @@ class IdeOptionsModal:
                     "chat",
                     f"--session-id={session_id}",
                     *socket_args,
-                    # This row focuses; it does not launch. `_cli` captures both
-                    # pipes and runs inside a popup, so a driver that started
-                    # here would start in the popup and hold it open for as long
-                    # as the agent lived.
+                    # This row never launches a driver IN THE POPUP: `_cli`
+                    # captures both pipes and runs inside `display-popup`, so a
+                    # driver started here would hold the popup open for as long
+                    # as the agent lived. It does still wake a sleeping session,
+                    # because that relaunch happens in the session's own agent
+                    # pane over tmux - the flag draws the line between the two.
                     "--focus-only",
                 ],
             )
