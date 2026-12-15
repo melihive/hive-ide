@@ -2586,6 +2586,172 @@ class Frame:
             "action": "terminal",
         }
 
+    def _focus_only_wake(self, record: dict[str, Any], pane_id: str) -> dict[str, Any]:
+        """Wake the session in its own agent pane, or focus the pane and say why not.
+
+        For a caller whose terminal is not its own - the options modal's popup.
+        `respawn-pane -k` kills what the pane holds, and `pane_is_caller` being
+        False only says the caller is somewhere else; it says nothing about who
+        is USING the pane. So this asks two more questions before it kills
+        anything, and answers "focus it and say what is in it" to either:
+
+        * Is the session asleep? A sleeping session's agent pane holds the shell
+          `sleep_agent` put there to be replaced, which is the one pane in the
+          frame that is unambiguously the package's to take. An AWAKE session
+          whose driver exited is a pane a person may have gone on to use; `chat`
+          run in that pane still relaunches it, which is what the returned
+          sentence tells them, and that `chat` is their own decision in their own
+          terminal rather than a popup's on their behalf.
+        * Is something live under that shell? `repair` asks this before the same
+          decision (`_shell_agent_has_live_driver_child`), and it answers "yes"
+          when it cannot see - a driver wrapped in something the pane does not
+          name reads as a plain shell from `#{pane_current_command}` alone.
+
+        Codex found both: the first version killed any recognized shell in any
+        non-`term` session, awake or not, with a live driver underneath it.
+        """
+        # EVERY question and every write under ONE lock, re-entrant so a
+        # launching caller that already holds it is unaffected. Two people
+        # clicking the row on the same session half a second apart both observed
+        # a shell, and both reached `respawn-pane -k`: the second killed the
+        # driver the first had just started, and the pending one-shot prompt -
+        # spent inside `respawn_agent` - was delivered to both conversations.
+        # Codex interleaved exactly that. The same window let `clear_sleep`
+        # write over a status the new driver's own hook had already recorded.
+        #
+        # The record is re-read INSIDE it and every question asked of that copy.
+        # An earlier version asked `sleeping?` once before the lock as a fast
+        # path and again inside it; the outer copy was then unobservable - the
+        # inner one answers for both - and a guard no test can fail is a guard
+        # that rots. One question, one place.
+        with self.store.mutation_lock():
+            fresh = self.store.find_session(record["id"])
+            if not fresh:
+                raise UsageError("The session is no longer available.")
+            if (fresh.get("sleep") or {}).get("state") != "sleeping":
+                return self._focused_idle_pane(fresh, pane_id)
+            if self._agent_shell_has_live_driver_child(fresh):
+                return self._focused_idle_pane(
+                    fresh,
+                    pane_id,
+                    say=(
+                        "The agent pane is focused. Something is still running "
+                        "in it, so it was left alone - run `hive-ide chat` from "
+                        "that pane once you can see what it is."
+                    ),
+                )
+            fresh = self._canonicalize_launch_argv(fresh)
+            if not self.respawn_agent(fresh, pane_id):
+                # An unsettled verdict: `respawn_agent` refuses before it kills.
+                return self._focused_idle_pane(fresh, pane_id)
+            # BEFORE the clear, as `wake_agent` does it. tmux accepting the
+            # respawn confirms the SHELL started, not the driver: a missing
+            # executable exits 127 at once, and clearing first recorded a
+            # sleeping session as awake with nothing running in it. (The open
+            # error `respawn_agent` clears is cleared ahead of this on every
+            # launch path, `wake_agent` included - pre-existing and shared, so
+            # it is named on the plan rather than changed from here.)
+            self._confirm_agent_launch(pane_id)
+            self.clear_sleep(fresh)
+            record = fresh
+        focused = self.focus_pane(pane_id)
+        woken: dict[str, Any] = {
+            "session_id": record["id"],
+            "driver": (record.get("driver") or {}).get("id"),
+            "opened": "agent-pane",
+        }
+        if not focused:
+            # Reported, not raised, exactly like the launching path's: the driver
+            # is running in the pane by now, and an exception saying nothing
+            # happened invites a retry that starts a second one on the
+            # conversation this one holds.
+            woken["focused"] = False
+            woken["say"] = (
+                f"The agent is running in pane {pane_id}, but tmux would not "
+                "focus it; the window may have changed since. Switch to it "
+                "yourself. The agent is not affected."
+            )
+        return woken
+
+    def _focused_idle_pane(
+        self, record: dict[str, Any], pane_id: str, *, say: str | None = None
+    ) -> dict[str, Any]:
+        """Focus a pane this caller may not relaunch, and report what is in it.
+
+        No `clear_sleep` on this return: it leaves no agent running, and the
+        record must not say otherwise.
+        """
+        focused = self.tmux(["select-pane", "-t", pane_id])
+        if focused.returncode != 0:
+            # The pane closed between the listing and here. The modal reads `ok`
+            # to decide whether to close, so reporting a focus that did not
+            # happen leaves the person looking at an unchanged screen. (Codex
+            # round 1. The two launching paths share this gap: those are
+            # pre-existing returns with their own callers, left alone
+            # deliberately rather than widened on the way past - plan carries it.)
+            raise HiveIdeError(
+                focused.stderr.strip() or f"Could not focus the agent pane {pane_id}."
+            )
+        return {
+            "session_id": record["id"],
+            "driver": (record.get("driver") or {}).get("id"),
+            "opened": "existing-agent-pane",
+            "agent_running": False,
+            "say": say
+            or (
+                "The agent pane is focused, but no agent is running in it. "
+                "Run `hive-ide chat` from that pane to start one."
+            ),
+        }
+
+    def _agent_shell_has_live_driver_child(self, record: dict[str, Any]) -> bool:
+        """Is a driver alive under the agent pane's shell? Unknown counts as yes.
+
+        `repair` owns this reader and the tests that patch it by name; imported
+        here rather than moved, because `repair` imports this module.
+        """
+        from .repair import SessionRepair
+
+        return SessionRepair(self.store, self)._shell_agent_has_live_driver_child(record)
+
+    def _canonicalize_launch_argv(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Re-render a stale `launch_argv` through its driver, as `chat` does.
+
+        The CLI does this for an ordinary `chat` under the same lock, and the
+        focus-only branch skips the CLI's launch preparation on purpose - it
+        must not refuse because the driver is missing from the POPUP's PATH,
+        when the command runs in the pane with the pane's PATH. Skipping the
+        canonicalization with it was an accident: Codex launched a stale Codex
+        record from the row and got a house flag with no conversation reference
+        at all, where ordinary `chat` restores the resume.
+
+        The same executable only, for the reason stated at the CLI's copy:
+        re-rendering another program's command is substitution, not
+        canonicalization. Silent on anything it cannot settle - this is a
+        best-effort repair on the way past, never a gate.
+        """
+        driver_record = record.get("driver") or {}
+        driver_id = driver_record.get("id")
+        reference = AgentResumeState.reference_from_driver(driver_record)
+        if not driver_id or not reference:
+            return record
+        try:
+            definition = self.driver_registry().get(driver_id)
+            canonical = definition.resolve(
+                name=record.get("name") or "",
+                working_dir=str(record.get("working_dir") or ""),
+                conversation_reference=reference,
+            )
+        except (HiveIdeError, UsageError, OSError, ValueError):
+            return record
+        if (
+            list(driver_record.get("launch_argv") or [])[:1]
+            == list(canonical.get("launch_argv") or [])[:1]
+        ):
+            record["driver"] = canonical
+            self.store.write("sessions", record["id"], record)
+        return record
+
     def focus_pane(self, pane_id: str) -> bool:
         """Focus `pane_id`, reporting whether tmux accepted the selection.
 
@@ -2646,44 +2812,20 @@ class Frame:
                 # `respawn_agent` refuses unless the pane is provably NOT the
                 # caller's, and refuses before it kills anything, so an
                 # unsettled verdict still costs the pane's shell nothing.
+                if not launch:
+                    # The whole focus-only policy lives in one place, because it
+                    # is a policy and not a branch: WHICH idle panes a caller
+                    # that is not the person's own terminal may take, and what
+                    # it owes a pane it may not.
+                    return self._focus_only_wake(record, pane_id)
                 if not self.respawn_agent(record, pane_id):
-                    if launch:
-                        # Relaunching kills the pane's shell, which may be this
-                        # very terminal: the caller's location is not settled.
-                        raise UsageError(
-                            "The agent pane is idle but this command may be "
-                            "running inside it; run `hive-ide chat` from another "
-                            "pane or a plain terminal to relaunch the agent."
-                        )
-                    # A focus-only caller cannot relaunch what it cannot prove it
-                    # is standing outside of. Focus what is there and say so,
-                    # rather than killing a pane that may be the person's own.
-                    #
-                    # No `clear_sleep` on this return: it leaves no agent
-                    # running, and the record must not say otherwise.
-                    focused = self.tmux(["select-pane", "-t", pane_id])
-                    if focused.returncode != 0:
-                        # The pane closed between the listing and here. The modal
-                        # reads `ok` to decide whether to close, so reporting a
-                        # focus that did not happen leaves the person looking at
-                        # an unchanged screen. (Codex round 1. The two launching
-                        # paths share this gap: those are pre-existing returns
-                        # with their own callers, left alone deliberately rather
-                        # than widened on the way past - the plan carries it.)
-                        raise HiveIdeError(
-                            focused.stderr.strip()
-                            or f"Could not focus the agent pane {pane_id}."
-                        )
-                    return {
-                        "session_id": record["id"],
-                        "driver": driver.get("id"),
-                        "opened": "existing-agent-pane",
-                        "agent_running": False,
-                        "say": (
-                            "The agent pane is focused, but no agent is running in "
-                            "it. Run `hive-ide chat` from that pane to start one."
-                        ),
-                    }
+                    # Relaunching kills the pane's shell, which may be this very
+                    # terminal: the caller's location is not settled.
+                    raise UsageError(
+                        "The agent pane is idle but this command may be running "
+                        "inside it; run `hive-ide chat` from another pane or a "
+                        "plain terminal to relaunch the agent."
+                    )
                 # The handoff is consumed by `respawn_agent`, which knows what
                 # the command it launched carried. Clearing it here cleared it
                 # for an ATTACH too, and an attach carries no prompt — so a
