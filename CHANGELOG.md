@@ -4,6 +4,48 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.1.2] - 2026-12-15
+
+### Fixed
+
+- **A sleeping session can be woken from the options modal again.** Since 4.1.0
+  the `chat` row answered every sleeping session with "the agent pane is
+  focused, but no agent is running in it", and `repair` leaves a sleeping
+  session's exited driver pane alone by design, so the only way back was typing
+  `hive-ide chat` into the pane by hand. The cause was one flag doing two jobs:
+  4.1.0 added `launch` to stop the row running a driver inside its own
+  `display-popup`, where it held the popup open for as long as the agent lived -
+  a real fault - but the same flag also blocked the respawn that relaunches the
+  driver in the session's *own* agent pane over tmux, which is what waking is.
+  `launch=False` now forbids only a driver started in the caller's own process.
+
+- **The wake asks who is using the pane before it takes it.** `respawn-pane -k`
+  discards whatever the pane holds, and knowing the caller is somewhere else
+  says nothing about that. Only a sleeping session's agent pane is relaunched -
+  an awake session whose driver exited is a pane someone may have gone on to
+  use, and `chat` run there still starts the agent - and only when nothing is
+  live underneath its shell, which is the question `repair` already asks before
+  the same decision, answering "live" whenever it cannot see.
+
+- **Two wakes at once no longer collide.** The whole sequence - re-read, the
+  checks, the relaunch and the write - runs under the state store's mutation
+  lock. Two rows clicked on one session half a second apart both reached the
+  respawn: the second killed the driver the first had started, and the pending
+  one-shot prompt was delivered to both conversations.
+
+- **A driver that exits at launch is no longer recorded as awake.** tmux
+  accepting a respawn confirms the shell started, not the driver, so a missing
+  executable left a session marked running with a shell in its pane. The launch
+  is confirmed before the sleep flag is cleared, as `wake` already did it.
+
+- **A stale launch command is repaired before the wake, not after.** The row
+  deliberately skips the launch preparation that would refuse because the driver
+  is missing from the *popup's* PATH, when the command runs in the pane with the
+  pane's PATH. Dropping the command's canonicalization along with it meant a
+  stale record could resume on a house flag with no conversation reference at
+  all; it is re-rendered through its driver now, and only ever when the
+  executable is unchanged.
+
 ## [4.1.1] - 2026-12-14
 
 Everything listed under 4.1.0 below ships in this release. **No 4.1.0 artifact
