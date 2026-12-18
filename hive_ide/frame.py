@@ -2680,7 +2680,13 @@ class Frame:
 
         No `clear_sleep` on this return: it leaves no agent running, and the
         record must not say otherwise.
+
+        The window first, for the reason `focus_pane` states: this return's whole
+        payload is a sentence telling the person what is in a pane, and a pane
+        they cannot see is a sentence about nothing.
         """
+        if self.tmux(["select-window", "-t", pane_id]).returncode != 0:
+            raise HiveIdeError(f"Could not focus the agent pane {pane_id}.")
         focused = self.tmux(["select-pane", "-t", pane_id])
         if focused.returncode != 0:
             # The pane closed between the listing and here. The modal reads `ok`
@@ -2753,12 +2759,27 @@ class Frame:
         return record
 
     def focus_pane(self, pane_id: str) -> bool:
-        """Focus `pane_id`, reporting whether tmux accepted the selection.
+        """Focus `pane_id` and the window holding it, reporting tmux's verdict.
 
         tmux refuses a pane that closed between a listing and here, and it says
         so only in the return code - which every focus caller in this file used
         to discard, reporting a focus that never happened.
+
+        `select-pane` ALONE only sets the active pane of the pane's OWN window;
+        it never moves the client, so focusing a pane in any other window put
+        the cursor somewhere the person could not see. That is how waking a
+        sleeping session read as having done nothing in 4.1.2: the options modal
+        opens from a right-click on a sidebar ROW, which does not switch to that
+        session first, so the driver relaunched correctly in a window nobody was
+        looking at.
+
+        The window goes FIRST so a refusal leaves nothing behind: a window tmux
+        will not select is a window that closed, and its pane closed with it, so
+        selecting the pane anyway would be a side effect attached to a reported
+        failure.
         """
+        if self.tmux(["select-window", "-t", pane_id]).returncode != 0:
+            return False
         return self.tmux(["select-pane", "-t", pane_id]).returncode == 0
 
     def current_chat(

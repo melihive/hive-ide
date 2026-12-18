@@ -63,8 +63,17 @@ def _content_rows(
         # WANTS — the same lines `_draw` writes, not an arithmetic beside them.
         # Measured at the width the modal will ACTUALLY be drawn at, so the
         # fit it performs inside the popup matches the height asked for here.
+        # The error row is conditional, so the height must be measured with the
+        # same answer the modal will draw with - a hint that omits it sizes the
+        # popup one row short for exactly the sessions that have something to
+        # say, and the row that leaves the screen is the top one.
         lines, _rows = IdeOptionsModal._lines(
-            record, store.workspace_key, 0, rows=10_000, width=interior
+            record,
+            store.workspace_key,
+            0,
+            rows=10_000,
+            width=interior,
+            has_error=store.read("errors", args.session_id) is not None,
         )
     except Exception:  # noqa: BLE001 — a sizing hint must never break the popup
         return None

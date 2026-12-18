@@ -63,15 +63,28 @@ class IdeOptionsModal:
         ("driver-rename", "rename driver", "send /rename when agent is idle"),
     ]
     SLEEP_ACTION = ("sleep", "sleep agent", "stop agent, keep session listed")
+    #: Shown only for a session that HAS a recorded error - the `!` the sidebar
+    #: draws on its row. Until this row existed the badge was a dead end: both
+    #: readers (`prefix + x`, `prefix + i`) resolve their session from
+    #: `#{@hive_ide_session_id}`, a WINDOW option, so reading a flagged
+    #: session's error meant first switching to that session and then knowing
+    #: the shortcut. The modal is reachable by right-clicking the flagged row
+    #: itself, and carries that row's session id, so this is the one place the
+    #: badge can be read from where it is drawn.
+    ERROR_ACTION = ("error", "read error", "show the recorded session error")
     CLEAR_PLAN_ACTION = ("plan-clear", "clear plan", "unlink the session plan")
     # Claude absorbs a typed /rename mid-turn; other drivers can be interrupted by it.
     DRIVER_RENAME_DEFAULT = {"claude": True, "codex": False}
 
     @staticmethod
-    def _actions(record: dict) -> list[tuple[str, str, str]]:
+    def _actions(
+        record: dict, *, has_error: bool = False
+    ) -> list[tuple[str, str, str]]:
         return [
             action
-            for _group, group_actions in IdeOptionsModal._grouped_actions(record)
+            for _group, group_actions in IdeOptionsModal._grouped_actions(
+                record, has_error=has_error
+            )
             for action in group_actions
         ]
 
@@ -298,6 +311,7 @@ class IdeOptionsModal:
         driver_too: bool | None = None,
         rows: int | None = None,
         width: int | None = None,
+        has_error: bool = False,
     ) -> tuple[list[str], dict[int, int]]:
         """The modal's lines and {screen row: action index}, without printing.
 
@@ -318,8 +332,8 @@ class IdeOptionsModal:
             # resolved on this line for the same reason; the two now match.
             rows = modal_io.rows_available()
         driver = (record.get("driver") or {}).get("id") or "term"
-        actions = IdeOptionsModal._actions(record)
-        groups = IdeOptionsModal._grouped_actions(record)
+        actions = IdeOptionsModal._actions(record, has_error=has_error)
+        groups = IdeOptionsModal._grouped_actions(record, has_error=has_error)
         # Built as LINES, then fitted to the rows this terminal actually has.
         # Writing straight out is what lost the title on a short screen: the
         # content is 21-22 rows and the popup gets a percentage of the client, so
@@ -457,18 +471,24 @@ class IdeOptionsModal:
         sel: int,
         rename_value: str = "",
         driver_too: bool | None = None,
+        has_error: bool = False,
     ) -> dict[int, int]:
         """Draw the modal; return {screen row: action index} for the mouse."""
         lines, mouse_rows = IdeOptionsModal._lines(
-            record, repo, sel, rename_value, driver_too
+            record, repo, sel, rename_value, driver_too, has_error=has_error
         )
         sys.stdout.write(IdeNewModal.CLR + "\n".join(lines))
         sys.stdout.flush()
         return mouse_rows
 
     @staticmethod
-    def _grouped_actions(record: dict) -> list[tuple[str, list[tuple[str, str, str]]]]:
+    def _grouped_actions(
+        record: dict, *, has_error: bool = False
+    ) -> list[tuple[str, list[tuple[str, str, str]]]]:
         groups = [(name, list(actions)) for name, actions in IdeOptionsModal.GROUPS]
+        if has_error:
+            # Ahead of `repair`, which is what it usually asks you to run.
+            groups[2][1].insert(0, IdeOptionsModal.ERROR_ACTION)
         driver = (record.get("driver") or {}).get("id")
         if driver in {"claude", "codex"}:
             session_actions = groups[1][1]
@@ -562,14 +582,16 @@ class IdeOptionsModal:
 
     @staticmethod
     def _rename_prompt(
-        fd: int, record: dict, repo: str, sel: int
+        fd: int, record: dict, repo: str, sel: int, *, has_error: bool = False
     ) -> tuple[str, bool] | None:
         """Return the new name and whether to also send `/rename` to the driver."""
         value = record.get("name") or ""
         driver = (record.get("driver") or {}).get("id")
         driver_too = IdeOptionsModal.DRIVER_RENAME_DEFAULT.get(driver)
         while True:
-            IdeOptionsModal._draw(record, repo, sel, value, driver_too)
+            IdeOptionsModal._draw(
+                record, repo, sel, value, driver_too, has_error=has_error
+            )
             key = IdeOptionsModal._getkey(fd)
             if key == "esc":
                 return None
@@ -626,8 +648,14 @@ class IdeOptionsModal:
         sel = 0
         try:
             while True:
-                mouse_rows = IdeOptionsModal._draw(record, repo, sel)
-                actions = IdeOptionsModal._actions(record)
+                # Re-read every draw, not once before the loop: `repair` is a row
+                # in this very modal, so the error this row exists to show can be
+                # resolved while the modal is open, and the row must go with it.
+                has_error = StateIO.read_error(skill_dir, record) is not None
+                mouse_rows = IdeOptionsModal._draw(
+                    record, repo, sel, has_error=has_error
+                )
+                actions = IdeOptionsModal._actions(record, has_error=has_error)
                 if sel >= len(actions):
                     sel = len(actions) - 1
                 key = IdeOptionsModal._getkey(fd, mouse_rows=mouse_rows)
@@ -664,10 +692,18 @@ class IdeOptionsModal:
                     )
                 if action == "card":
                     return IdeOptionsModal._popup(skill_dir, repo, session_id, "card")
+                if action == "error":
+                    # THIS row's session id, not `#{@hive_ide_session_id}`: the
+                    # modal is opened by right-clicking a sidebar row, so the
+                    # flagged session is routinely not the window the client is
+                    # on, which is the whole reason the badge was unreadable.
+                    return IdeOptionsModal._popup(skill_dir, repo, session_id, "error")
                 name = None
                 driver_too = False
                 if action == "rename":
-                    answer = IdeOptionsModal._rename_prompt(fd, record, repo, sel)
+                    answer = IdeOptionsModal._rename_prompt(
+                        fd, record, repo, sel, has_error=has_error
+                    )
                     if answer is None:
                         continue
                     name, driver_too = answer

@@ -4952,6 +4952,9 @@ def test_current_chat_selects_plain_agent_pane_without_conversation_reference(
     assert result["opened"] == "existing-agent-pane"
     assert calls == [
         ["display-message", "-p", "-t", "%2", "#{pane_current_command}"],
+        # The window too: focusing a pane in a window the client is not on moved
+        # nobody, which is how a woken session read as having done nothing.
+        ["select-window", "-t", "%2"],
         ["select-pane", "-t", "%2"],
     ]
 
@@ -5257,6 +5260,9 @@ def test_current_chat_selects_existing_agent_pane_without_respawning(
     }
     assert calls == [
         ["display-message", "-p", "-t", "%2", "#{pane_current_command}"],
+        # The window too: focusing a pane in a window the client is not on moved
+        # nobody, which is how a woken session read as having done nothing.
+        ["select-window", "-t", "%2"],
         ["select-pane", "-t", "%2"],
     ]
 

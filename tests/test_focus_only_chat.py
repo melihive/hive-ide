@@ -306,6 +306,34 @@ def test_a_sleeping_session_is_woken_in_its_own_agent_pane(
     )
 
 
+def test_a_woken_session_is_brought_to_the_person(
+    store, monkeypatch, no_launch, takeable_pane
+):
+    """Waking is pointless if the person is left on another window.
+
+    The modal that carries this row is opened by right-clicking a SIDEBAR row,
+    which does not switch to that session - so the woken agent pane is routinely
+    in a window the client is not on. `select-pane` alone sets the active pane of
+    that other window and moves nobody: the wake worked and read as having done
+    nothing. The window selection has to be part of the focus, and it has to come
+    before the pane, or the pane selection lands in a window the client leaves.
+    """
+    record = _sleeping(store)
+    tmux = _Tmux(current="bash")
+    monkeypatch.setattr(Frame, "role_panes", lambda self, sid: {"agent": "%4"})
+    monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: False)
+    monkeypatch.setattr(Frame, "tmux", tmux)
+
+    result = Frame(store, socket="sock").current_chat(record, launch=False)
+
+    assert result["opened"] == "agent-pane"
+    selections = [c[0] for c in tmux.calls if c[:1] in (["select-window"], ["select-pane"])]
+    assert selections == ["select-window", "select-pane"], (
+        f"the woken window was never brought to the client: {tmux.calls}"
+    )
+    assert [c[-1] for c in tmux.calls if c[:1] == ["select-window"]] == ["%4"]
+
+
 def test_an_unprovable_pane_is_focused_and_never_killed(
     store, monkeypatch, no_launch, takeable_pane
 ):

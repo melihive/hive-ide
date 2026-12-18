@@ -19,7 +19,7 @@ from .errors import HiveIdeError
 from .frame import Frame
 from .health import SessionHealth
 from .holders import ConversationHolders
-from .pane_lease import LeaseStore, PaneLeases, serialized
+from .pane_lease import LeaseError, LeaseStore, PaneLeases, serialized
 from .socket_gc import OrphanSweeper
 from .source import inspect_interpreter
 from .store import StateStore, utc_now
@@ -67,7 +67,7 @@ class SessionRepair:
                     PaneLeases(self.frame).restore(lease, force=force)
                     actions.append("plan: reaped pane lease and restored current default")
                 except HiveIdeError as exc:
-                    errors.append(str(exc))
+                    errors.append(self._error_text(exc))
 
         self._drop_legacy_record_plan(repaired, actions, apply=apply)
 
@@ -336,10 +336,11 @@ class SessionRepair:
                 # to rebuild).
                 conclusive = not unobserved
             except HiveIdeError as exc:
-                errors.append(str(exc))
+                text = self._error_text(exc)
+                errors.append(text)
                 if not log["failed_logged"]:
                     self._log(
-                        repaired, log, stage="failed", reason=str(exc), branch="exception"
+                        repaired, log, stage="failed", reason=text, branch="exception"
                     )
             self._settle_deferred_marker(
                 repaired,
@@ -385,6 +386,25 @@ class SessionRepair:
                 else {}
             ),
         }
+
+    @staticmethod
+    def _error_text(exc: HiveIdeError) -> str:
+        """What a person can act on, not just the wire token.
+
+        `LeaseError.__str__` is the code a caller MATCHES on (`pane_leased`);
+        the sentence naming who holds the pane and what to do about it lives in
+        `payload["message"]`, which `LeaseStore.refusal` wrote for exactly this
+        reader. Taking `str(exc)` alone is how a session carried the sidebar's
+        `!` for two days with `pane_leased` as its whole explanation, while the
+        commonest holder by far is a monitor whose run has already finished.
+        The code stays in front so a matcher still finds it.
+        """
+        payload = getattr(exc, "payload", None)
+        if isinstance(payload, dict):
+            message = str(payload.get("message") or "").strip()
+            if message:
+                return f"{exc}: {message}"
+        return str(exc)
 
     def _missing_pane_roles(self, roles: dict[str, str]) -> tuple[str, ...]:
         return tuple(role for role in self.REQUIRED_PANE_ROLES if role not in roles)
@@ -469,7 +489,29 @@ class SessionRepair:
         self._log(record, log, stage="planned", reason=reason, branch="deleted-pane-cwd")
         skipped = False
         for pane in in_place:
-            if self.frame.respawn_role_pane(record, pane["role"], pane["pane_id"]):
+            try:
+                respawned = self.frame.respawn_role_pane(
+                    record, pane["role"], pane["pane_id"]
+                )
+            except LeaseError as exc:
+                # The run has ALREADY decided to keep this lease: `repair` reads
+                # it first, finds it alive, and warns `pane_leased: plan pane is
+                # borrowed; live content preserved`. Letting the refusal raise
+                # from here undid that decision one screen later - it aborted
+                # the rest of the run and recorded the session as broken for the
+                # very condition the run chose to tolerate. SECRETS sat at `!`
+                # from 2026-12-16 because of it, and every repair re-ran the
+                # same refusal, so `repair` genuinely could not clear what
+                # `repair` had written. A borrowed pane is a warning here too.
+                if exc.payload.get("error") != "pane_leased":
+                    raise
+                skipped = True
+                warnings.append(
+                    f"{pane['role']} pane: cwd was deleted but the pane is "
+                    f"borrowed; not respawned - {self._error_text(exc)}"
+                )
+                continue
+            if respawned:
                 actions.append(f"{pane['role']} pane: respawned (cwd was deleted)")
             else:
                 skipped = True
