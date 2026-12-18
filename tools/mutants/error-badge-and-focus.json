@@ -1,0 +1,189 @@
+{
+  "gate": "tests/test_error_badge_is_readable.py tests/test_focus_crosses_windows.py tests/test_focus_only_chat.py",
+  "note": "Two faults the SECRETS session showed on 2026-12-18. (1) `repair` reads a live plan lease, decides to keep it, warns `pane_leased: plan pane is borrowed`, and then respawned that very pane when its cwd had been deleted - the lease check refused, the refusal escaped as an exception, the rest of the run was abandoned and the session was recorded broken for the condition the run had chosen to tolerate. Every later repair re-ran the same refusal, so `repair` could not clear what `repair` had written, and the recorded error was the bare wire token `pane_leased` because `errors.append(str(exc))` discards the sentence `LeaseStore.refusal` wrote for a human. (2) The badge had nowhere to be read from (both readers resolve their session from a WINDOW option), and `focus_pane` was `select-pane` alone, which never moves the client - so the wake 4.1.2 restored relaunched the driver in a window the person was not on. One mutant per guard: the narrowness of the swallow, the sentence and its code, the row's existence, its position, the session it carries, the store read that decides it, the sizing hint that must agree, and the window selection with its refusal, on both returns that focus a pane. Round 2, answering Codex on the committed set: the cursor is resolved against the list about to be drawn and by the action it was on (a shrinking list drew no highlight and ran `archive`), an unreadable error document no longer exits the whole menu, the second popup carries the delay the `plan-popup` row already had, a lease label cannot smuggle terminal controls into a document the modal prints verbatim, and the sidebar's right-click is sized by content like every other opener.",
+  "retired": [],
+  "mutants": [
+    {
+      "name": "a-borrowed-pane-aborts-the-run-again",
+      "file": "hive_ide/repair.py",
+      "old": "                if exc.payload.get(\"error\") != \"pane_leased\":\n                    raise",
+      "new": "                if True:\n                    raise",
+      "why": "the shipped regression: the refusal repair already tolerated escapes and marks the session broken"
+    },
+    {
+      "name": "every-lease-refusal-is-swallowed",
+      "file": "hive_ide/repair.py",
+      "old": "                if exc.payload.get(\"error\") != \"pane_leased\":",
+      "new": "                if exc.payload.get(\"error\") == \"pane_leased\":",
+      "why": "inverts the narrowness: `pane_unobservable` - repair cannot see the window at all - would be swallowed as a warning"
+    },
+    {
+      "name": "a-borrowed-pane-is-reported-as-respawned",
+      "file": "hive_ide/repair.py",
+      "old": "                skipped = True\n                warnings.append(\n                    f\"{pane['role']} pane: cwd was deleted but the pane is \"\n                    f\"borrowed; not respawned - {self._error_text(exc)}\"\n                )\n                continue",
+      "new": "                actions.append(f\"{pane['role']} pane: respawned (cwd was deleted)\")\n                continue",
+      "why": "silence is worse than the error it replaced: the pane was never touched and the run claims it was"
+    },
+    {
+      "name": "the-refusal-loses-its-sentence",
+      "file": "hive_ide/repair.py",
+      "old": "            if message:\n                return f\"{exc}: {message}\"",
+      "new": "            if False:\n                return f\"{exc}: {message}\"",
+      "why": "back to `pane_leased` alone - the two-day badge with no explanation"
+    },
+    {
+      "name": "the-refusal-loses-its-code",
+      "file": "hive_ide/repair.py",
+      "old": "                return f\"{exc}: {message}\"",
+      "new": "                return message",
+      "why": "callers match on the code; dropping it makes the recorded text unmatchable"
+    },
+    {
+      "name": "the-recorded-error-goes-back-to-the-token",
+      "file": "hive_ide/repair.py",
+      "old": "                text = self._error_text(exc)\n                errors.append(text)",
+      "new": "                text = str(exc)\n                errors.append(text)",
+      "why": "the helper exists but the one path that writes the document stops using it"
+    },
+    {
+      "name": "focus-never-moves-the-client",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            return False\n        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "new": "        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "why": "the shipped behaviour: the pane is focused in a window nobody is looking at"
+    },
+    {
+      "name": "a-refused-window-is-reported-as-focus",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            return False",
+      "new": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode == 0:\n            return False",
+      "why": "inverts the verdict: a window that closed reports focus, a window that moved reports failure"
+    },
+    {
+      "name": "the-pane-is-touched-before-the-window-is-checked",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            return False\n        return self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0",
+      "new": "        focused = self.tmux([\"select-pane\", \"-t\", pane_id]).returncode == 0\n        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            return False\n        return focused",
+      "why": "a reported failure leaves a side effect behind - the pane of a window that is gone was selected anyway"
+    },
+    {
+      "name": "the-error-row-is-always-offered",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        if has_error:\n            # Ahead of `repair`, which is what it usually asks you to run.",
+      "new": "        if True:\n            # Ahead of `repair`, which is what it usually asks you to run.",
+      "why": "a row that opens an empty modal on every healthy session"
+    },
+    {
+      "name": "the-error-row-is-never-offered",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        if has_error:\n            # Ahead of `repair`, which is what it usually asks you to run.",
+      "new": "        if False:\n            # Ahead of `repair`, which is what it usually asks you to run.",
+      "why": "the badge goes back to being unreadable from the sidebar"
+    },
+    {
+      "name": "the-error-row-lands-after-repair",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "            groups[2][1].insert(0, IdeOptionsModal.ERROR_ACTION)",
+      "new": "            groups[2][1].append(IdeOptionsModal.ERROR_ACTION)",
+      "why": "reading what is wrong belongs before the action it recommends"
+    },
+    {
+      "name": "the-modal-stops-asking-the-store",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                has_error = IdeOptionsModal._has_error(skill_dir, record)",
+      "new": "                has_error = False",
+      "why": "the production wiring: the row exists in the helper and never on a screen"
+    },
+    {
+      "name": "the-row-reads-a-different-session",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    return IdeOptionsModal._popup(skill_dir, repo, session_id, \"error\")",
+      "new": "                    return IdeOptionsModal._popup(skill_dir, repo, session_id, \"card\")",
+      "why": "the row opens the wrong modal entirely"
+    },
+    {
+      "name": "the-rename-overlay-drops-the-row",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                    answer = IdeOptionsModal._rename_prompt(\n                        fd, record, repo, sel, has_error=has_error\n                    )",
+      "new": "                    answer = IdeOptionsModal._rename_prompt(\n                        fd, record, repo, sel, has_error=False\n                    )",
+      "why": "the overlay redraws a shorter list under the same selection index"
+    },
+    {
+      "name": "the-popup-is-measured-without-the-row",
+      "file": "hive_ide/popup.py",
+      "old": "            has_error=store.read(\"errors\", args.session_id) is not None,",
+      "new": "            has_error=False,",
+      "why": "the sizing hint is one row short for exactly the sessions that have something to say, and the row that leaves the screen is the top one"
+    },
+    {
+      "name": "the-idle-report-never-moves-the-client",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            raise HiveIdeError(f\"Could not focus the agent pane {pane_id}.\")\n        focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "new": "        focused = self.tmux([\"select-pane\", \"-t\", pane_id])",
+      "why": "this return is a sentence about what is in a pane; said about a pane in another window it describes nothing the person can see"
+    },
+    {
+      "name": "an-idle-report-about-a-gone-window-is-still-a-report",
+      "file": "hive_ide/frame.py",
+      "old": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode != 0:\n            raise HiveIdeError(f\"Could not focus the agent pane {pane_id}.\")",
+      "new": "        if self.tmux([\"select-window\", \"-t\", pane_id]).returncode == 0:\n            raise HiveIdeError(f\"Could not focus the agent pane {pane_id}.\")",
+      "why": "inverts the refusal: a window that closed is reported as focused and a window that moved raises"
+    },
+    {
+      "name": "the-row-is-drawn-before-the-list-is-resolved",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                names = [action for action, _label, _note in actions]\n                if selected in names:\n                    sel = names.index(selected)\n                elif sel >= len(names):\n                    sel = len(names) - 1\n                selected = names[sel]\n                mouse_rows = IdeOptionsModal._draw(\n                    record, repo, sel, has_error=has_error\n                )",
+      "new": "                mouse_rows = IdeOptionsModal._draw(\n                    record, repo, sel, has_error=has_error\n                )\n                names = [action for action, _label, _note in actions]\n                if sel >= len(names):\n                    sel = len(names) - 1\n                selected = names[sel]",
+      "why": "the shipped order: a list that lost a row is drawn with the old index, highlighting nothing, and Enter then runs `archive`"
+    },
+    {
+      "name": "the-selection-is-not-preserved-by-action",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "                if selected in names:\n                    sel = names.index(selected)",
+      "new": "                if False:\n                    sel = names.index(selected)",
+      "why": "the cursor slides to a neighbouring row whenever a row above it goes"
+    },
+    {
+      "name": "an-unreadable-document-takes-the-menu-down",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        try:\n            return StateIO.read_error(skill_dir, record) is not None\n        except (StateError, OSError, ValueError):\n            return False",
+      "new": "        return StateIO.read_error(skill_dir, record) is not None",
+      "why": "one corrupt error document exits the modal, taking chat, rename and repair with it"
+    },
+    {
+      "name": "an-unreadable-document-becomes-a-row",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        except (StateError, OSError, ValueError):\n            return False",
+      "new": "        except (StateError, OSError, ValueError):\n            return True",
+      "why": "unknown offered as a row leads to a reader that fails on the same document"
+    },
+    {
+      "name": "the-second-popup-races-the-first",
+      "file": "hive_ide/optionsmodal.py",
+      "old": "        return TmuxCommand.fire(\n            [\"run-shell\", \"-b\", f\"sleep 0.05; {command}\"],",
+      "new": "        return TmuxCommand.fire(\n            [\"run-shell\", \"-b\", command],",
+      "why": "a display-popup arriving before the options overlay closes is answered with success and no popup"
+    },
+    {
+      "name": "control-characters-survive-into-the-document",
+      "file": "hive_ide/repair.py",
+      "old": "            message = SessionRepair._printable(str(payload.get(\"message\") or \"\")).strip()",
+      "new": "            message = str(payload.get(\"message\") or \"\").strip()",
+      "why": "a lease label its holder supplies is printed to a terminal verbatim weeks later"
+    },
+    {
+      "name": "the-sanitizer-eats-the-line-breaks",
+      "file": "hive_ide/repair.py",
+      "old": "            if character in \"\\t\\n\"",
+      "new": "            if False",
+      "why": "the detail is written to be read as lines; flattening it is not sanitizing"
+    },
+    {
+      "name": "the-right-click-goes-back-to-a-flat-percentage",
+      "file": "hive_ide/sidebar.py",
+      "old": "        width, height = resolve_popup_size(\n            \"options\",\n            SimpleNamespace(\n                state_home=str(skill_dir),\n                workspace_key=repo,\n                session_id=session_id,\n            ),\n            os.environ.get(\"HIVE_IDE_TMUX_SOCKET\", \"\"),\n        )",
+      "new": "        width, height = \"62%\", \"58%\"",
+      "why": "the entry point the error row exists for is the one that clipped the group it sits in"
+    }
+  ]
+}

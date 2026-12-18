@@ -226,7 +226,10 @@ def test_options_modal_rejects_empty_rename(tmp_path):
 
 def test_options_modal_rename_prompt_accepts_bs_key(monkeypatch):
     keys = iter(["bs", "bs", "X", "enter"])
-    monkeypatch.setattr("hive_ide.optionsmodal.IdeOptionsModal._draw", lambda *args: None)
+    monkeypatch.setattr(
+        "hive_ide.optionsmodal.IdeOptionsModal._draw",
+        lambda *args, **kwargs: None,
+    )
     monkeypatch.setattr("hive_ide.optionsmodal.IdeOptionsModal._getkey", lambda _fd: next(keys))
 
     assert (
@@ -242,7 +245,10 @@ def test_options_modal_rename_prompt_accepts_bs_key(monkeypatch):
 
 def test_options_modal_rename_prompt_supports_clear_line(monkeypatch):
     keys = iter(["\x15", "N", "e", "w", "enter"])
-    monkeypatch.setattr("hive_ide.optionsmodal.IdeOptionsModal._draw", lambda *args: None)
+    monkeypatch.setattr(
+        "hive_ide.optionsmodal.IdeOptionsModal._draw",
+        lambda *args, **kwargs: None,
+    )
     monkeypatch.setattr("hive_ide.optionsmodal.IdeOptionsModal._getkey", lambda _fd: next(keys))
 
     assert (
@@ -257,7 +263,10 @@ def test_options_modal_rename_prompt_supports_clear_line(monkeypatch):
 
 
 def test_options_modal_rename_driver_checkbox_defaults_by_driver(monkeypatch):
-    monkeypatch.setattr("hive_ide.optionsmodal.IdeOptionsModal._draw", lambda *args: None)
+    monkeypatch.setattr(
+        "hive_ide.optionsmodal.IdeOptionsModal._draw",
+        lambda *args, **kwargs: None,
+    )
 
     def prompt(driver: str, keys: list[str]):
         feed = iter(keys)

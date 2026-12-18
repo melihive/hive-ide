@@ -4,6 +4,61 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- **Waking a session now brings you to it.** `focus_pane` was `select-pane`
+  alone, which tmux reads as "make this the active pane *of its own window*" -
+  it never moves the client. The options modal is opened by right-clicking a
+  sidebar row, and that does not switch to the row's session, so the wake 4.1.2
+  restored relaunched the driver correctly in a window nobody was looking at and
+  read as having done nothing. Both returns that focus a pane select the window
+  first; a window tmux will not select is reported as a refusal rather than
+  acted on, so a failure leaves no pane selection behind it.
+
+- **A borrowed plan pane no longer marks the session broken.** `repair` reads a
+  live pane lease first, decides to keep it and says so ("plan pane is borrowed;
+  live content preserved") - and then respawned that very pane when its cwd had
+  been deleted. The lease check refused, the refusal escaped as an exception,
+  the rest of the run was abandoned, and the session was recorded broken for the
+  condition the run had chosen to tolerate. Every later repair re-ran the same
+  refusal, so `repair` could not clear what `repair` had written: one session on
+  this fleet carried the sidebar's `!` for two days after its worktree went
+  away. A borrowed pane is now a warning here too, as it already was for a
+  missing pane. Refusals repair has *not* already answered for - an unobservable
+  window - still fail the run.
+
+- **A recorded error says what happened, not just its code.** `LeaseError`'s
+  string is the token callers match on (`pane_leased`); the sentence naming who
+  holds the pane and what to do about it is written by `LeaseStore.refusal` and
+  was being thrown away. The stored detail now carries both.
+
+- **Enter runs the row that is highlighted.** The options menu drew with the
+  previous selection and clamped it afterwards, so a list that lost a row
+  between keystrokes was drawn with no highlight at all while Enter dispatched
+  the last action, `archive` - which closes the live window. The cursor is now
+  resolved before the draw, and by the action it was on rather than by its
+  index, so a row that goes takes nothing else with it.
+
+- **One corrupt error document no longer disables a session's whole menu.**
+  Reading it is the only thing the new row depends on; chat, rename and repair
+  are not.
+
+- **The options menu is sized by its content wherever it is opened from.** The
+  sidebar's right-click opened it at a flat 58% of the client while
+  `prefix + o` measured it: on a short screen that clipped the middle of the
+  list, which is where the maintenance rows are.
+
+### Added
+
+- **The sidebar's `!` can be read from the sidebar.** A session with a recorded
+  error gains a `read error` row in its options modal, above `repair`. Both
+  existing readers (`prefix + x`, `prefix + i`) resolve their session from a
+  window option, so a flagged row could only be read by first switching to that
+  session and knowing the shortcut; the modal opens from a right-click on the
+  row itself and carries that row's session id. It waits for the menu's own
+  popup to close before opening, the way the plan rows already did - tmux
+  answers a popup that arrives too early with success and no popup.
+
 ## [4.1.2] - 2026-12-15
 
 ### Fixed

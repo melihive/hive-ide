@@ -63,14 +63,67 @@ def _content_rows(
         # WANTS — the same lines `_draw` writes, not an arithmetic beside them.
         # Measured at the width the modal will ACTUALLY be drawn at, so the
         # fit it performs inside the popup matches the height asked for here.
+        # The error row is conditional, so the height must be measured with the
+        # same answer the modal will draw with - a hint that omits it sizes the
+        # popup one row short for exactly the sessions that have something to
+        # say, and the row that leaves the screen is the top one.
         lines, _rows = IdeOptionsModal._lines(
-            record, store.workspace_key, 0, rows=10_000, width=interior
+            record,
+            store.workspace_key,
+            0,
+            rows=10_000,
+            width=interior,
+            has_error=store.read("errors", args.session_id) is not None,
         )
     except Exception:  # noqa: BLE001 — a sizing hint must never break the popup
         return None
     if interior is None:
         return len(lines)
     return modal_io.wrapped_rows(lines, interior)
+
+
+#: The popup each kind asks for before its content is measured.
+DEFAULT_SIZES = {
+    "agent": ("56%", "48%"),
+    "error": ("56%", "48%"),
+    "options": ("62%", "58%"),
+    "card": ("64%", "60%"),
+    "keys": ("62%", "52%"),
+}
+
+
+def resolve_size(kind: str, args, socket: str = "") -> tuple[str, str]:
+    """The `-w`/`-h` this popup should be opened at, content included.
+
+    Extracted from `main` so the OTHER opener can use it. The sidebar's
+    right-click launches the options modal itself, at a flat 58% - on a 120x30
+    client that is 17 rows for a menu that wants more than 20, and the overflow
+    leaves from the top, taking the Maintenance rows with it. The row a flagged
+    session gains is in that group, and the right-click is the entry point it
+    exists for, so sizing it by percentage there would have hidden exactly the
+    thing being added.
+    """
+    width, height = DEFAULT_SIZES[kind]
+    width_cells, height_cells = _client_size(socket)
+    # The SAME threshold the frame lays out by - a second copy of the number here
+    # would be the drift `layout.py` exists to prevent, and this modal is sized on
+    # one side of it while the columns are laid out on the other.
+    if width_cells is not None and IdeLayout.is_mobile(width_cells):
+        width, height = "96%", "92%"
+    # Size the HEIGHT from the content where the modal can say what it needs.
+    # The percentages were the whole defect on a short screen: 92% of a handheld
+    # minus tmux's popup border is less than this modal's 21-22 rows, and the
+    # overflow leaves from the top. `+2` is that border; the clamp keeps it on
+    # screen, and the floor keeps a tiny popup usable.
+    # The popup's usable width, so the sizing hint can count wrapped rows: tmux
+    # takes the percentage of the client, and the border costs two columns.
+    interior = None
+    if width_cells is not None and width.endswith("%"):
+        interior = int(width_cells * int(width[:-1]) / 100) - 2
+    needed = _content_rows(kind, args, interior)
+    if needed is not None and height_cells:
+        height = str(max(MIN_POPUP_ROWS, min(needed + 2, height_cells)))
+    return width, height
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -89,13 +142,6 @@ def main(argv: list[str] | None = None) -> int:
         "error": "errormodal",
         "card": "info",
         "keys": "info",
-    }
-    sizes = {
-        "agent": ("56%", "48%"),
-        "options": ("62%", "58%"),
-        "error": ("56%", "48%"),
-        "card": ("64%", "60%"),
-        "keys": ("62%", "52%"),
     }
     module = modules[args.kind]
     command = PythonCommand.module_command(
@@ -120,27 +166,8 @@ def main(argv: list[str] | None = None) -> int:
         ],
         python=sys.executable,
     )
-    width, height = sizes[args.kind]
     tmux = TmuxCommand.prefix(args.tmux_socket)
-    width_cells, height_cells = _client_size(args.tmux_socket or "")
-    # The SAME threshold the frame lays out by — a second copy of the number here
-    # would be the drift `layout.py` exists to prevent, and this modal is sized on
-    # one side of it while the columns are laid out on the other.
-    if width_cells is not None and IdeLayout.is_mobile(width_cells):
-        width, height = "96%", "92%"
-    # Size the HEIGHT from the content where the modal can say what it needs.
-    # The percentages were the whole defect on a short screen: 92% of a handheld
-    # minus tmux's popup border is less than this modal's 21-22 rows, and the
-    # overflow leaves from the top. `+2` is that border; the clamp keeps it on
-    # screen, and the floor keeps a tiny popup usable.
-    # The popup's usable width, so the sizing hint can count wrapped rows: tmux
-    # takes the percentage of the client, and the border costs two columns.
-    interior = None
-    if width_cells is not None and width.endswith("%"):
-        interior = int(width_cells * int(width[:-1]) / 100) - 2
-    needed = _content_rows(args.kind, args, interior)
-    if needed is not None and height_cells:
-        height = str(max(MIN_POPUP_ROWS, min(needed + 2, height_cells)))
+    width, height = resolve_size(args.kind, args, args.tmux_socket or "")
     # Intentionally unbounded: this popup lives for as long as the person
     # keeps it open, and it inherits the terminal rather than capturing it.
     result = subprocess.run(

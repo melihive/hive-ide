@@ -29,6 +29,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -874,6 +875,10 @@ class IdeSidebar:
 
     @staticmethod
     def _launch_options_modal(skill_dir: Path, repo: str, session_id: str) -> None:
+        # Imported here, not at module scope: `popup` reaches the modals, and
+        # the modals reach back to this module's rendering helpers.
+        from .popup import resolve_size as resolve_popup_size
+
         command = PythonCommand.module_command(
             "optionsmodal",
             [
@@ -888,9 +893,28 @@ class IdeSidebar:
             ],
             python=sys.executable,
         )
+        # Sized the way the keybinding path sizes it, rather than by a flat
+        # percentage. 58% of a 30-row client is 17 rows for a menu that wants
+        # more than 20, and the modal's fit drops the MIDDLE of the list - so
+        # the Maintenance group, which is where a flagged session's `read error`
+        # row lives, went off a screen the whole menu would have fitted on. This
+        # right-click is the entry point that row exists for.
+        #
+        # Still `display-popup` here, not `run-shell -b` as the key binding
+        # uses: this call blocks the sidebar's loop for as long as the popup is
+        # open, and that is the behaviour the click path already had.
+        width, height = resolve_popup_size(
+            "options",
+            SimpleNamespace(
+                state_home=str(skill_dir),
+                workspace_key=repo,
+                session_id=session_id,
+            ),
+            os.environ.get("HIVE_IDE_TMUX_SOCKET", ""),
+        )
         # timeout=None: a popup lives as long as the person keeps it open.
         TmuxCommand.fire(
-            ["display-popup", "-E", "-w", "62%", "-h", "58%", command], timeout=None
+            ["display-popup", "-E", "-w", width, "-h", height, command], timeout=None
         )
 
     @staticmethod
