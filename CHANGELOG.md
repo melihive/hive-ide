@@ -4,6 +4,8 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.1.3] - 2026-12-19
+
 ### Fixed
 
 - **Waking a session now brings you to it.** `focus_pane` was `select-pane`
