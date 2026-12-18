@@ -398,13 +398,30 @@ class SessionRepair:
         `!` for two days with `pane_leased` as its whole explanation, while the
         commonest holder by far is a monitor whose run has already finished.
         The code stays in front so a matcher still finds it.
+
+        Control characters are stripped on the way in. The sentence interpolates
+        a lease's `owner.label`, which its holder supplies, and the error modal
+        prints the stored `detail` straight to a terminal - so an escape
+        sequence in a label could rewrite or hide the diagnostic of the person
+        reading it weeks later. Newlines and tabs survive: the detail is written
+        to be read as lines.
         """
         payload = getattr(exc, "payload", None)
         if isinstance(payload, dict):
-            message = str(payload.get("message") or "").strip()
+            message = SessionRepair._printable(str(payload.get("message") or "")).strip()
             if message:
                 return f"{exc}: {message}"
         return str(exc)
+
+    @staticmethod
+    def _printable(text: str) -> str:
+        """`text` with C0/C1 control characters removed, keeping tab and newline."""
+        return "".join(
+            character
+            for character in text
+            if character in "\t\n"
+            or not (ord(character) < 0x20 or 0x7F <= ord(character) <= 0x9F)
+        )
 
     def _missing_pane_roles(self, roles: dict[str, str]) -> tuple[str, ...]:
         return tuple(role for role in self.REQUIRED_PANE_ROLES if role not in roles)

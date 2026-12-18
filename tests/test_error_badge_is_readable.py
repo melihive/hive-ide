@@ -550,3 +550,219 @@ def test_the_overlay_is_told_what_the_list_underneath_it_has(tmp_path, monkeypat
         )
 
     assert seen == [True]
+
+
+# -- what the review found, once the row existed ---------------------------
+#
+# Codex, reviewing the committed change set. The row is conditional and the
+# condition can change while the modal is open, which is a kind of list this
+# menu never had before.
+
+
+def _fake_terminal(monkeypatch):
+    monkeypatch.setattr(
+        optionsmodal_module,
+        "termios",
+        SimpleNamespace(
+            tcgetattr=lambda fd: None, tcsetattr=lambda *a: None, TCSADRAIN=0
+        ),
+    )
+    monkeypatch.setattr(
+        optionsmodal_module, "tty", SimpleNamespace(setcbreak=lambda fd: None)
+    )
+    monkeypatch.setattr(
+        sys, "stdin", SimpleNamespace(isatty=lambda: True, fileno=lambda: 0)
+    )
+
+
+def _run_modal(store, record):
+    with redirect_stdout(io.StringIO()):
+        return IdeOptionsModal.main(
+            [
+                "optionsmodal",
+                "--state-home",
+                str(store.home),
+                "--workspace-key",
+                str(store.workspace_key),
+                "--session-id",
+                record["id"],
+            ]
+        )
+
+
+def test_enter_runs_the_row_that_is_highlighted_even_as_the_list_shrinks(
+    tmp_path, monkeypatch
+):
+    """The row drawn and the row dispatched must be the same one.
+
+    The loop drew with the previous index and clamped it AFTERWARDS. Clear the
+    error while the cursor is on the last row and the draw highlighted nothing -
+    the index was past the end - while the clamp then pointed Enter at the last
+    action, `archive`, which closes the live window. Reproduced by Codex.
+    """
+    store, record = _flagged(tmp_path, with_error=True)
+    drawn: list[int] = []
+    ran: list[str] = []
+
+    def draw(rec, repo, sel, *a, **kw):
+        drawn.append(sel)
+        # What the PERSON is about to act on, resolved by the same list the
+        # dispatch will use. Clearing here is the race, exactly as a `repair`
+        # row finishing between keystrokes would.
+        store.delete("errors", record["id"])
+        return {}
+
+    monkeypatch.setattr(IdeOptionsModal, "_draw", staticmethod(draw))
+    keys = iter(["down", "enter"])
+    monkeypatch.setattr(
+        IdeOptionsModal, "_getkey", staticmethod(lambda *a, **kw: next(keys))
+    )
+    monkeypatch.setattr(
+        IdeOptionsModal,
+        "_command",
+        staticmethod(lambda sd, sid, action, **kw: ran.append(action) or (True, "")),
+    )
+    monkeypatch.setattr(
+        IdeOptionsModal, "_popup", staticmethod(lambda *a, **kw: ran.append(a[-1]) or 0)
+    )
+    _fake_terminal(monkeypatch)
+
+    _run_modal(store, record)
+
+    highlighted = IdeOptionsModal._actions(record, has_error=False)[drawn[-1]][0]
+    assert ran == [highlighted], (
+        f"drew {highlighted!r} highlighted and ran {ran!r}"
+    )
+    assert "archive" not in ran
+
+
+def test_the_cursor_stays_on_its_row_when_a_row_above_it_goes(tmp_path, monkeypatch):
+    """Resolved by action, not by index: the row under the cursor is the one
+    that stays under it, even though every index below the removed row moved."""
+    store, record = _flagged(tmp_path, with_error=True)
+    with_row = [a for a, _l, _n in IdeOptionsModal._actions(record, has_error=True)]
+    target = "repair"
+    drawn: list[int] = []
+    cleared = {"done": False}
+
+    def draw(rec, repo, sel, *a, **kw):
+        drawn.append(sel)
+        if len(drawn) == with_row.index(target) + 1:
+            store.delete("errors", record["id"])
+            cleared["done"] = True
+        return {}
+
+    monkeypatch.setattr(IdeOptionsModal, "_draw", staticmethod(draw))
+    # Walk down to `repair`; the clear lands during that draw, so one more
+    # harmless keystroke forces the redraw that has to resolve the cursor.
+    keys = iter(["down"] * with_row.index(target) + ["other", "esc"])
+    monkeypatch.setattr(
+        IdeOptionsModal, "_getkey", staticmethod(lambda *a, **kw: next(keys))
+    )
+    _fake_terminal(monkeypatch)
+
+    _run_modal(store, record)
+
+    assert cleared["done"], "the test never cleared the error"
+    without_row = [a for a, _l, _n in IdeOptionsModal._actions(record, has_error=False)]
+    assert without_row[drawn[-1]] == target
+
+
+def test_an_unreadable_error_document_does_not_take_the_menu_with_it(
+    tmp_path, monkeypatch
+):
+    """`store.read` raises on invalid JSON, and this question precedes the draw.
+
+    Before the guard, one corrupt document exited the modal entirely - no chat,
+    no rename, no repair - for a session whose only fault was the document that
+    says something is wrong with it.
+    """
+    store, record = _flagged(tmp_path, with_error=True)
+    store.path("errors", record["id"]).write_text("{not json", encoding="utf-8")
+    seen: list[bool] = []
+
+    monkeypatch.setattr(
+        IdeOptionsModal,
+        "_draw",
+        staticmethod(lambda *a, **kw: seen.append(bool(kw.get("has_error"))) or {}),
+    )
+    monkeypatch.setattr(
+        IdeOptionsModal, "_getkey", staticmethod(lambda *a, **kw: "esc")
+    )
+    _fake_terminal(monkeypatch)
+
+    assert _run_modal(store, record) == 0
+    assert seen == [False], "an unreadable document is not a verdict either way"
+
+
+def test_the_second_popup_waits_for_the_first_to_close(tmp_path, monkeypatch):
+    """A `display-popup` that arrives while the options popup is still up is
+    answered with success and no popup, so the row looks like it did nothing.
+    The `plan-popup` row already carries this delay; `_popup` did not."""
+    fired: list[list[str]] = []
+    monkeypatch.setattr(
+        optionsmodal_module.TmuxCommand,
+        "fire",
+        staticmethod(lambda args, **kw: fired.append(list(args)) or 0),
+    )
+
+    IdeOptionsModal._popup(tmp_path, "/repo", "sess-1", "error")
+
+    assert fired and fired[0][:2] == ["run-shell", "-b"]
+    assert fired[0][2].startswith("sleep 0.05; ")
+    assert "errormodal" in fired[0][2] or "popup" in fired[0][2]
+
+
+def test_a_hostile_owner_label_cannot_rewrite_the_diagnostic(repair, monkeypatch):
+    """The sentence interpolates a label its holder supplies, and the error
+    modal prints the stored detail straight to a terminal."""
+    session, record, store = repair
+    hostile = LeaseError(
+        "pane_leased",
+        lease={"lease_id": "x"},
+        message="held by \x1b[2J\x07nothing to see here\nrun: hive-ide repair",
+    )
+
+    text = session._error_text(hostile)
+
+    assert "\x1b" not in text and "\x07" not in text
+    assert "nothing to see here" in text
+    # The detail is written to be read as lines, and the modal prints it as
+    # such: stripping the controls must not strip the shape with them.
+    assert "\nrun: hive-ide repair" in text
+
+
+def test_the_sidebar_right_click_sizes_the_popup_by_its_content(
+    tmp_path, monkeypatch
+):
+    """The entry point the row exists for was the one sized by percentage.
+
+    `prefix + o` goes through `popup.py`, which measures the menu; the sidebar's
+    right-click opened `optionsmodal` directly at a flat 58%. On a 120x30 client
+    that is 17 rows for a menu wanting more than 20, and the fit drops the
+    MIDDLE of the list - which is where `read error` sits.
+    """
+    from hive_ide import sidebar as sidebar_module
+
+    store, record = _flagged(tmp_path, with_error=True)
+    fired: list[list[str]] = []
+    monkeypatch.setattr(
+        sidebar_module.TmuxCommand,
+        "fire",
+        staticmethod(lambda args, **kw: fired.append(list(args)) or 0),
+    )
+    monkeypatch.setattr(
+        "hive_ide.popup._client_size", lambda socket="": (120, 30)
+    )
+
+    sidebar_module.IdeSidebar._launch_options_modal(
+        store.home, str(store.workspace_key), record["id"]
+    )
+
+    assert fired, "the right-click opened nothing"
+    opened = fired[0]
+    height = opened[opened.index("-h") + 1]
+    assert not height.endswith("%"), f"sized by percentage again: {height}"
+    assert int(height) > 17, (
+        f"{height} rows is the flat 58% this fix replaced, and the menu wants more"
+    )

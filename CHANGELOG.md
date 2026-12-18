@@ -32,6 +32,22 @@ All notable changes to `hive-ide` will be documented in this file.
   holds the pane and what to do about it is written by `LeaseStore.refusal` and
   was being thrown away. The stored detail now carries both.
 
+- **Enter runs the row that is highlighted.** The options menu drew with the
+  previous selection and clamped it afterwards, so a list that lost a row
+  between keystrokes was drawn with no highlight at all while Enter dispatched
+  the last action, `archive` - which closes the live window. The cursor is now
+  resolved before the draw, and by the action it was on rather than by its
+  index, so a row that goes takes nothing else with it.
+
+- **One corrupt error document no longer disables a session's whole menu.**
+  Reading it is the only thing the new row depends on; chat, rename and repair
+  are not.
+
+- **The options menu is sized by its content wherever it is opened from.** The
+  sidebar's right-click opened it at a flat 58% of the client while
+  `prefix + o` measured it: on a short screen that clipped the middle of the
+  list, which is where the maintenance rows are.
+
 ### Added
 
 - **The sidebar's `!` can be read from the sidebar.** A session with a recorded
@@ -39,7 +55,9 @@ All notable changes to `hive-ide` will be documented in this file.
   existing readers (`prefix + x`, `prefix + i`) resolve their session from a
   window option, so a flagged row could only be read by first switching to that
   session and knowing the shortcut; the modal opens from a right-click on the
-  row itself and carries that row's session id.
+  row itself and carries that row's session id. It waits for the menu's own
+  popup to close before opening, the way the plan rows already did - tmux
+  answers a popup that arrives too early with success and no popup.
 
 ## [4.1.2] - 2026-12-15
 

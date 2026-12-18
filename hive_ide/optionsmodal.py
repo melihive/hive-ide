@@ -14,6 +14,7 @@ from pathlib import Path
 from . import modal_io
 
 from .agentmodal import IdeAgentModal
+from .errors import StateError
 from .newmodal import IdeNewModal
 from .python_cmd import PythonCommand
 from .tmux_cmd import CONTROL_TIMEOUT, TmuxCommand
@@ -284,8 +285,16 @@ class IdeOptionsModal:
             ],
             python=sys.executable,
         )
+        # The same `sleep` guard `_background_cli` carries, and for the same
+        # reason: this opens a SECOND popup while the options popup is still on
+        # screen, and tmux will answer a `display-popup` that arrives before the
+        # first overlay has closed with success and no popup at all. The row
+        # then looks like it did nothing. 50ms is the delay already proven on
+        # the `plan-popup` row; the modal returns immediately after this call,
+        # so it is spent closing, not waiting.
         return TmuxCommand.fire(
-            ["run-shell", "-b", command], socket=IdeNewModal._tmux_socket
+            ["run-shell", "-b", f"sleep 0.05; {command}"],
+            socket=IdeNewModal._tmux_socket,
         )
 
     @staticmethod
@@ -482,6 +491,26 @@ class IdeOptionsModal:
         return mouse_rows
 
     @staticmethod
+    def _has_error(skill_dir: Path, record: dict) -> bool:
+        """Does this session have a recorded error? Unreadable counts as NO.
+
+        `store.read` raises `StateError` for invalid JSON, an incompatible
+        schema or a failed read, and this question is asked before every draw -
+        so one corrupt error document would have exited the modal and taken
+        `chat`, `rename` and `repair` with it. The row is the only thing that
+        depends on the answer; nothing else in the menu should.
+
+        No is the right answer for unknown here: the row leads to a reader that
+        would fail on the same document, so offering it promises something it
+        cannot deliver. The badge is not lost either way - the sidebar draws it
+        from the same store, and `repair` is still on the menu.
+        """
+        try:
+            return StateIO.read_error(skill_dir, record) is not None
+        except (StateError, OSError, ValueError):
+            return False
+
+    @staticmethod
     def _grouped_actions(
         record: dict, *, has_error: bool = False
     ) -> list[tuple[str, list[tuple[str, str, str]]]]:
@@ -646,26 +675,40 @@ class IdeOptionsModal:
         sys.stdout.write("\x1b[?25l")
         sys.stdout.flush()
         sel = 0
+        selected = ""
         try:
             while True:
                 # Re-read every draw, not once before the loop: `repair` is a row
                 # in this very modal, so the error this row exists to show can be
                 # resolved while the modal is open, and the row must go with it.
-                has_error = StateIO.read_error(skill_dir, record) is not None
+                has_error = IdeOptionsModal._has_error(skill_dir, record)
+                actions = IdeOptionsModal._actions(record, has_error=has_error)
+                # Resolved BEFORE the draw, and by the action the cursor was on
+                # rather than by its index. The clamp used to run after it: a
+                # list that lost a row between keystrokes was drawn with the old
+                # index - highlighting nothing, because it was out of range -
+                # and then clamped to the last row, so Enter ran `archive` on a
+                # menu that showed no selection at all. Nothing but this loop
+                # can change the list, but `repair` is one of its own rows.
+                names = [action for action, _label, _note in actions]
+                if selected in names:
+                    sel = names.index(selected)
+                elif sel >= len(names):
+                    sel = len(names) - 1
+                selected = names[sel]
                 mouse_rows = IdeOptionsModal._draw(
                     record, repo, sel, has_error=has_error
                 )
-                actions = IdeOptionsModal._actions(record, has_error=has_error)
-                if sel >= len(actions):
-                    sel = len(actions) - 1
                 key = IdeOptionsModal._getkey(fd, mouse_rows=mouse_rows)
                 if key == "esc":
                     return 0
                 if key in ("up", "k"):
                     sel = (sel - 1) % len(actions)
+                    selected = actions[sel][0]
                     continue
                 if key in ("down", "j"):
                     sel = (sel + 1) % len(actions)
+                    selected = actions[sel][0]
                     continue
                 if key.startswith("mouse:"):
                     sel = int(key.split(":", 1)[1])
