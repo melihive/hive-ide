@@ -1,0 +1,49 @@
+{
+  "gate": "tests/test_process_inspection_off_linux.py tests/test_pane_lease.py",
+  "note": "Phase 103. Both process readers in pane_lease read /proc and nothing else, so off Linux they failed open: process_start returned None for every pid, which made every identity guard built on it vacuous, and a zombie read as alive. kill_child then signalled a group it could not vouch for, and macOS answers killpg on a departed group with EPERM where Linux answers ESRCH - unhandled, it escaped through the lease restore() that called it. These mutants put each of those holes back.",
+  "retired": [],
+  "mutants": [
+    {
+      "name": "the-start-time-has-no-fallback-off-linux",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    reported = _ps_process(pid)\n    return reported[1] if reported else None",
+      "new": "    return None",
+      "why": "the original: no procfs means no start time, so every identity guard comparing it is vacuous"
+    },
+    {
+      "name": "the-zombie-check-has-no-fallback-off-linux",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    return not reported[0].startswith(\"Z\")",
+      "new": "    return True",
+      "why": "a zombie supervisor cannot restore a pane, but answers a signal probe; off Linux it used to count as alive"
+    },
+    {
+      "name": "an-uninspectable-process-is-called-dead",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        # tearing down a live pane is not.\n        return True",
+      "new": "        # tearing down a live pane is not.\n        return False",
+      "why": "unknown must do nothing; calling it dead tears down the pane of a session someone may be working in"
+    },
+    {
+      "name": "a-pid-with-no-recorded-start-is-signalled",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        if not pid or not recorded or process_start(pid) != recorded:",
+      "new": "        if not pid or (recorded and process_start(pid) != recorded):",
+      "why": "the original guard: a pid read out of a lease file is killed with nothing tying it to the process running under it now"
+    },
+    {
+      "name": "the-departed-group-raises-again",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    except (ProcessLookupError, PermissionError):\n        pass",
+      "new": "    except ProcessLookupError:\n        pass",
+      "why": "the macOS failure this phase started from: EPERM escapes and fails the lease restore"
+    },
+    {
+      "name": "the-supervisor-stops-killing-its-child",
+      "file": "hive_ide/pane_supervisor.py",
+      "old": "            kill_process_group(child.pid)",
+      "new": "            pass",
+      "why": "the child owns the pane tty; leaving it running hangs the wait that follows"
+    }
+  ]
+}

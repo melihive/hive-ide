@@ -4,6 +4,17 @@ on:
   push:
   pull_request:
 
+# One run per ref. Every push starts a nine-job matrix, four of them on macOS,
+# and GitHub's macOS pool for a public repo is small: a run that cannot be
+# placed waits fifteen minutes and is then killed by the queue timeout, having
+# executed no steps. Several pushes in a row therefore read as CI failures that
+# are nothing of the kind. Superseding a run for the same ref frees that
+# capacity for the commit anyone is actually waiting on - the newest one, which
+# still gets the full matrix.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}

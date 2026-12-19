@@ -12,7 +12,7 @@ import time
 from .frame import Frame
 from .pane_lease import (
     LeaseStore,
-    PaneLeases,
+    kill_process_group,
     process_start,
     remain_on_exit_restore_args,
 )
@@ -97,7 +97,11 @@ def supervise(lease_id: str, role: str, argv: list[str]) -> None:
         time.sleep(1)
     finally:
         if child:
-            PaneLeases.kill_child({"child_pid": child.pid})
+            # Our OWN child, still unreaped, so the kernel cannot have recycled
+            # its pid: there is no identity to re-check and `kill_child`'s
+            # lease-file guard would only refuse the kill, leaving the `wait`
+            # below with nothing to wait for.
+            kill_process_group(child.pid)
             child.wait()
         if saved_tty is not None:
             try:

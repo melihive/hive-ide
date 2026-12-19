@@ -4,6 +4,39 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- **Pane leases are inspected the same way on macOS as on Linux.** Both process
+  readers in `pane_lease` read `/proc/<pid>/stat` and nothing else, so on macOS
+  and the BSDs they failed *open* rather than closed. `process_start` returned
+  `None` for every pid, which made every identity guard written as
+  `not lease.get("pid_start") or process_start(pid) == ...` vacuously true:
+  `LeaseStore.alive` degenerated to a bare liveness probe, so a lease whose
+  holder had died and whose pid had been reused read as live, and `repair`
+  preserved a pane nobody was holding. The zombie check fell through to
+  "alive" for the same reason, so a dead supervisor counted as a live one. Both
+  now keep the `/proc` read where it exists and ask `ps` for state and start
+  time where it does not.
+
+- **A process group that has already gone is not an error.** `killpg` on a group
+  whose leader has exited answers ESRCH on Linux and **EPERM on macOS**, and
+  only `ProcessLookupError` was caught - so on a Mac the exception escaped
+  `kill_child` and took the whole lease `restore()` down with it. Both are
+  tolerated now, and `kill_child` no longer signals a pid whose identity it
+  cannot confirm: that pid is read back out of a lease file another process
+  wrote, and without the recorded start time nothing ties it to whatever is
+  running under it now. The supervisor, which holds its child's own handle and
+  so cannot be looking at a recycled pid, kills its group directly.
+
+### Changed
+
+- **CI runs one job matrix per ref.** Every push started a nine-job matrix, four
+  of them on macOS, and a run that cannot be placed waits fifteen minutes and is
+  then killed by GitHub's queue timeout having executed no steps - so several
+  pushes in a row read as CI failures that were nothing of the kind. A
+  superseded run for the same ref is now cancelled, leaving the capacity for the
+  commit anyone is actually waiting on.
+
 ## [4.1.3] - 2026-12-19
 
 ### Fixed
