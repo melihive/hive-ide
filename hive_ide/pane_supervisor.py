@@ -12,7 +12,7 @@ import time
 from .frame import Frame
 from .pane_lease import (
     LeaseStore,
-    PaneLeases,
+    kill_process_group,
     process_start,
     remain_on_exit_restore_args,
 )
@@ -96,8 +96,14 @@ def supervise(lease_id: str, role: str, argv: list[str]) -> None:
         )
         time.sleep(1)
     finally:
-        if child:
-            PaneLeases.kill_child({"child_pid": child.pid})
+        # `poll()` is None only while the child is running and UNREAPED, and an
+        # unreaped pid cannot be recycled - so that is exactly when the pid is
+        # still ours to signal and there is something for the `wait` to wait
+        # for. The normal path above has already reaped it through
+        # `child.wait()`, and killing a reaped pid's group reaches whatever got
+        # the number next.
+        if child and child.poll() is None:
+            kill_process_group(child.pid)
             child.wait()
         if saved_tty is not None:
             try:

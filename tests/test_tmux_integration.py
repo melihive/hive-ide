@@ -258,6 +258,17 @@ def test_real_tmux_lifecycle_is_id_targeted_and_three_paned(tmp_path, monkeypatc
         store.workspace_key,
     ]
 
+    # `store.list` orders sessions by `last_active` DESCENDING and falls back to
+    # the name only on a tie, and `utc_now()` has one-second resolution. These
+    # two were created microseconds apart, so they tie whenever the pair lands
+    # inside one second and do not when it straddles a boundary - on which runs
+    # BETA, the later one, is built first and the assertion below flips. Pinning
+    # them equal lets the documented name order decide, deterministically.
+    for record in records:
+        stored = store.read("sessions", record["id"])
+        stored["last_active"] = "2026-01-01T00:00:00+00:00"
+        store.write("sessions", record["id"], stored)
+
     try:
         opened = frame.open(no_attach=True)
         assert opened["built"] == [alpha["id"], beta["id"]]

@@ -39,6 +39,89 @@ class LeaseError(HiveIdeError):
         super().__init__(error)
 
 
+def _proc_stat(pid: int | None) -> list[str] | None:
+    """`/proc/<pid>/stat` after the comm field, or None where there is no procfs.
+
+    The comm field is a parenthesized, user-controlled name that can itself
+    contain spaces and brackets, so the split is on the LAST `)`.
+    """
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return None
+
+
+def _ps_process(pid: int | None) -> tuple[str, str] | None:
+    """`(state, start time)` from `ps`, for the platforms with no procfs.
+
+    macOS and the BSDs have no `/proc`, which is how both readers below used to
+    fail OPEN there: `process_start` returned None for every pid, every identity
+    guard written as `not lease.get("pid_start") or ...` was therefore vacuous,
+    and a zombie answered `kill(pid, 0)` and so read as alive. A lease whose
+    holder had died and whose pid was reused read as live, and `repair`
+    preserved a lease nobody held.
+
+    `lstart` is an absolute wall-clock start time, not an elapsed count, so it
+    stays comparable across later reads. Its resolution is one second: a pid
+    recycled inside the same second is not distinguished, which is a far smaller
+    window than the none this had before.
+
+    It is rendered in the CALLER's time zone and locale, and the process that
+    records it is not the one that reads it back - a lease written under
+    `TZ=UTC` and read under `TZ=Asia/Tokyo` would not match itself, and a lease
+    that does not match itself is read as dead and its live pane taken away.
+    Both are pinned here so the string is canonical wherever it is produced.
+
+    Each column is its own `-o`: FreeBSD's `ps` reads everything after the first
+    `=` as that column's header, so `stat=,lstart=` asks for one column with an
+    odd header and no start time at all.
+    """
+    if not isinstance(pid, int) or pid <= 0:
+        return None
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    line = result.stdout.strip()
+    if result.returncode != 0 or not line:
+        return None
+    state, _, start = line.partition(" ")
+    start = start.strip()
+    if not state or not start:
+        return None
+    return state, start
+
+
+def kill_process_group(pid: int | None) -> None:
+    """SIGKILL the process group led by `pid`, tolerating a group already gone.
+
+    Linux answers that with ESRCH and macOS with EPERM. The group being gone is
+    the outcome the caller wanted, and the unhandled EPERM escaped through the
+    lease `restore()` that called it.
+
+    EPERM also means a group that is still there and simply not ours, which is
+    not cleanup and must not be reported as cleanup: a lease cleared while its
+    child runs on leaves the pane owned by a process nothing is tracking. The
+    two are told apart by asking whether the leader is still alive, which is the
+    one question `ps` can answer on either platform.
+    """
+    if not pid:
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if process_alive(pid):
+            raise
+
+
 def process_alive(pid: int | None) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -48,18 +131,29 @@ def process_alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
-    try:
-        # kill(pid, 0) also succeeds for zombies, which cannot restore a pane.
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
+    # kill(pid, 0) also succeeds for zombies, which cannot restore a pane.
+    stat = _proc_stat(pid)
+    if stat is not None:
+        return stat[0] != "Z"
+    reported = _ps_process(pid)
+    if reported is None:
+        # The process answered a signal probe a moment ago and `ps` cannot say
+        # what it is. Alive is the answer that does nothing: a lease read as
+        # live is preserved, and preserving one too long is recoverable where
+        # tearing down a live pane is not.
         return True
+    return not reported[0].startswith("Z")
 
 
 def process_start(pid: int | None) -> str | None:
-    try:
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
-    except (OSError, IndexError):
-        return None
+    stat = _proc_stat(pid)
+    if stat is not None:
+        try:
+            return stat[19]
+        except IndexError:
+            return None
+    reported = _ps_process(pid)
+    return reported[1] if reported else None
 
 
 def remain_on_exit_restore_args(pane: str, previous: dict) -> list[str]:
@@ -113,10 +207,20 @@ class LeaseStore:
 
     @staticmethod
     def alive(lease: dict) -> bool:
+        """Whether the lease's holder is still the process it recorded.
+
+        A start time we cannot read does not REFUTE the record. `process_alive`
+        already treats an uninspectable process as alive; this comparison used
+        to turn the same unknown into a verdict, because `None != recorded`, and
+        that verdict tears down the pane of a session someone is working in. A
+        `ps` that timed out is not evidence the holder died.
+        """
         pid = lease.get("pid")
-        return process_alive(pid) and (
-            not lease.get("pid_start") or process_start(pid) == lease["pid_start"]
-        )
+        if not process_alive(pid):
+            return False
+        recorded = lease.get("pid_start")
+        current = process_start(pid)
+        return not recorded or current is None or current == recorded
 
     def live(self, session_id: str, role: str = "plan") -> dict | None:
         if role != "plan":
@@ -251,15 +355,21 @@ class PaneLeases:
 
     @staticmethod
     def kill_child(lease: dict) -> None:
+        """SIGKILL the child's process group, and only if it is still the child.
+
+        The child is its own group leader (`_foreground_child` calls `setpgid`),
+        so the group id is the child pid - but a pid outlives nothing and is
+        reused, which is what `child_start` is recorded for. A caller that
+        cannot supply it is refused rather than allowed to signal a group it
+        cannot vouch for. This is for a pid read back out of a lease FILE, which
+        may have been written by a process that is long gone; a caller still
+        holding the child's own handle has no such doubt and kills it directly.
+        """
         pid = lease.get("child_pid")
-        if not pid or (
-            lease.get("child_start") and process_start(pid) != lease["child_start"]
-        ):
+        recorded = lease.get("child_start")
+        if not pid or not recorded or process_start(pid) != recorded:
             return
-        try:
-            os.killpg(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        kill_process_group(pid)
 
     @serialized
     def restore(self, lease: dict, *, force: bool = False,
