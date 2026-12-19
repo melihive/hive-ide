@@ -65,15 +65,26 @@ def _ps_process(pid: int | None) -> tuple[str, str] | None:
     stays comparable across later reads. Its resolution is one second: a pid
     recycled inside the same second is not distinguished, which is a far smaller
     window than the none this had before.
+
+    It is rendered in the CALLER's time zone and locale, and the process that
+    records it is not the one that reads it back - a lease written under
+    `TZ=UTC` and read under `TZ=Asia/Tokyo` would not match itself, and a lease
+    that does not match itself is read as dead and its live pane taken away.
+    Both are pinned here so the string is canonical wherever it is produced.
+
+    Each column is its own `-o`: FreeBSD's `ps` reads everything after the first
+    `=` as that column's header, so `stat=,lstart=` asks for one column with an
+    odd header and no start time at all.
     """
     if not isinstance(pid, int) or pid <= 0:
         return None
     try:
         result = subprocess.run(
-            ["ps", "-o", "stat=,lstart=", "-p", str(pid)],
+            ["ps", "-o", "stat=", "-o", "lstart=", "-p", str(pid)],
             capture_output=True,
             text=True,
             timeout=5,
+            env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -90,17 +101,25 @@ def _ps_process(pid: int | None) -> tuple[str, str] | None:
 def kill_process_group(pid: int | None) -> None:
     """SIGKILL the process group led by `pid`, tolerating a group already gone.
 
-    Linux answers that with ESRCH and macOS with EPERM. Neither is a failure
-    worth raising: the group being gone is the outcome the caller wanted. The
-    EPERM was unhandled, and escaped through the lease `restore()` that called
-    it.
+    Linux answers that with ESRCH and macOS with EPERM. The group being gone is
+    the outcome the caller wanted, and the unhandled EPERM escaped through the
+    lease `restore()` that called it.
+
+    EPERM also means a group that is still there and simply not ours, which is
+    not cleanup and must not be reported as cleanup: a lease cleared while its
+    child runs on leaves the pane owned by a process nothing is tracking. The
+    two are told apart by asking whether the leader is still alive, which is the
+    one question `ps` can answer on either platform.
     """
     if not pid:
         return
     try:
         os.killpg(pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+    except ProcessLookupError:
         pass
+    except PermissionError:
+        if process_alive(pid):
+            raise
 
 
 def process_alive(pid: int | None) -> bool:
@@ -188,10 +207,20 @@ class LeaseStore:
 
     @staticmethod
     def alive(lease: dict) -> bool:
+        """Whether the lease's holder is still the process it recorded.
+
+        A start time we cannot read does not REFUTE the record. `process_alive`
+        already treats an uninspectable process as alive; this comparison used
+        to turn the same unknown into a verdict, because `None != recorded`, and
+        that verdict tears down the pane of a session someone is working in. A
+        `ps` that timed out is not evidence the holder died.
+        """
         pid = lease.get("pid")
-        return process_alive(pid) and (
-            not lease.get("pid_start") or process_start(pid) == lease["pid_start"]
-        )
+        if not process_alive(pid):
+            return False
+        recorded = lease.get("pid_start")
+        current = process_start(pid)
+        return not recorded or current is None or current == recorded
 
     def live(self, session_id: str, role: str = "plan") -> dict | None:
         if role != "plan":

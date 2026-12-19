@@ -25,8 +25,20 @@ All notable changes to `hive-ide` will be documented in this file.
   tolerated now, and `kill_child` no longer signals a pid whose identity it
   cannot confirm: that pid is read back out of a lease file another process
   wrote, and without the recorded start time nothing ties it to whatever is
-  running under it now. The supervisor, which holds its child's own handle and
-  so cannot be looking at a recycled pid, kills its group directly.
+  running under it now. The supervisor kills its group directly, but only while
+  `poll()` says the child is still unreaped - after the `wait()` on its normal
+  path the pid is free for the kernel to hand to anyone. A group that is still
+  there and merely not ours is told apart from one that has gone, so a lease is
+  never cleared while its child runs on.
+
+- **A recorded start time is compared only when it can be read.** `alive()`
+  measured a lease's holder against a fresh reading, so a reading that failed
+  (`None != recorded`) became a verdict that the holder had died - and that
+  verdict lets an ordinary pane operation restore a live session's pane without
+  `--force`. An inconclusive reading no longer refutes the record. The start
+  time is also collected with the time zone and locale pinned: `ps` renders it
+  for the caller, and the process that records a lease is not the one that reads
+  it back, so a lease written under one zone did not match itself under another.
 
 ### Changed
 

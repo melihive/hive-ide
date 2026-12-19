@@ -1,6 +1,6 @@
 {
   "gate": "tests/test_process_inspection_off_linux.py tests/test_pane_lease.py",
-  "note": "Phase 103. Both process readers in pane_lease read /proc and nothing else, so off Linux they failed open: process_start returned None for every pid, which made every identity guard built on it vacuous, and a zombie read as alive. kill_child then signalled a group it could not vouch for, and macOS answers killpg on a departed group with EPERM where Linux answers ESRCH - unhandled, it escaped through the lease restore() that called it. These mutants put each of those holes back.",
+  "note": "Phase 103. Both process readers in pane_lease read /proc and nothing else, so off Linux they failed open: process_start returned None for every pid, which made every identity guard built on it vacuous, and a zombie read as alive. kill_child then signalled a group it could not vouch for, and macOS answers killpg on a departed group with EPERM where Linux answers ESRCH - unhandled, it escaped through the lease restore() that called it. These mutants put each of those holes back. Round 2, answering Codex: lstart is rendered in the caller's zone and locale (pinned), FreeBSD needs one -o per column, alive() turned an unreadable start time into a verdict that tears down a live pane, EPERM also means a group that exists and is not ours, and the supervisor's cleanup ran after child.wait() had already reaped the child - so the pid it signalled was free for reuse.",
   "retired": [],
   "mutants": [
     {
@@ -34,7 +34,7 @@
     {
       "name": "the-departed-group-raises-again",
       "file": "hive_ide/pane_lease.py",
-      "old": "    except (ProcessLookupError, PermissionError):\n        pass",
+      "old": "    except ProcessLookupError:\n        pass\n    except PermissionError:\n        if process_alive(pid):\n            raise",
       "new": "    except ProcessLookupError:\n        pass",
       "why": "the macOS failure this phase started from: EPERM escapes and fails the lease restore"
     },
@@ -44,6 +44,41 @@
       "old": "            kill_process_group(child.pid)",
       "new": "            pass",
       "why": "the child owns the pane tty; leaving it running hangs the wait that follows"
+    },
+    {
+      "name": "the-start-time-is-rendered-in-the-callers-zone",
+      "file": "hive_ide/pane_lease.py",
+      "old": "            env={**os.environ, \"TZ\": \"UTC\", \"LC_ALL\": \"C\"},",
+      "new": "            env=None,",
+      "why": "the writer and reader of a lease are different processes; a lease that does not match itself reads as dead and its live pane is taken away"
+    },
+    {
+      "name": "the-ps-columns-share-one-argument",
+      "file": "hive_ide/pane_lease.py",
+      "old": "            [\"ps\", \"-o\", \"stat=\", \"-o\", \"lstart=\", \"-p\", str(pid)],",
+      "new": "            [\"ps\", \"-o\", \"stat=,lstart=\", \"-p\", str(pid)],",
+      "why": "FreeBSD reads everything after the first `=` as that column's header, so the start time is never requested"
+    },
+    {
+      "name": "an-unreadable-start-time-refutes-the-lease",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        return not recorded or current is None or current == recorded",
+      "new": "        return not recorded or current == recorded",
+      "why": "a ps that timed out is not evidence the holder died, and this verdict restores a live session's pane without --force"
+    },
+    {
+      "name": "a-group-that-is-still-there-is-called-cleanup",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    except PermissionError:\n        if process_alive(pid):\n            raise",
+      "new": "    except PermissionError:\n        pass",
+      "why": "clears a lease whose child runs on, leaving the pane owned by a process nothing tracks"
+    },
+    {
+      "name": "the-reaped-child-is-signalled-again",
+      "file": "hive_ide/pane_supervisor.py",
+      "old": "        if child and child.poll() is None:",
+      "new": "        if child:",
+      "why": "child.wait() has already reaped it on the normal path, so the pid is free and the signal reaches whoever got it next"
     }
   ]
 }

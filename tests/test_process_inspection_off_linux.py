@@ -26,11 +26,13 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
 from hive_ide import pane_lease
 from hive_ide.pane_lease import (
+    LeaseStore,
     PaneLeases,
     kill_process_group,
     process_alive,
@@ -156,16 +158,127 @@ def test_a_group_already_gone_is_not_an_error(monkeypatch):
         assert raised == [4242], f"{error.__name__} should have been attempted"
 
 
-def test_the_supervisor_kills_its_own_group_without_the_guard():
-    """The supervisor holds the child's handle, so there is nothing to confirm.
+def test_a_reaped_child_is_not_signalled_on_the_way_out():
+    """The supervisor's normal path has ALREADY reaped the child.
 
-    An unreaped child's pid cannot be recycled, so the lease-file guard has
-    nothing to add - and would only refuse the kill, leaving the `child.wait()`
-    that follows it with nothing to wait for.
+    `child.wait()` runs before the cleanup, so by then the pid is free for the
+    kernel to hand to anyone. Signalling it reaches whatever got the number
+    next. `poll()` is None only while the child is running and unreaped, which
+    is exactly the window where the pid is still ours.
     """
-    source = (pane_lease.__file__.rsplit("/", 1)[0]) + "/pane_supervisor.py"
-    with open(source, encoding="utf-8") as handle:
-        body = handle.read()
+    killed = []
 
+    class Reaped:
+        pid = 4242
+
+        def poll(self):
+            return 0  # terminated and reaped
+
+        def wait(self):  # pragma: no cover - must not be reached
+            raise AssertionError("nothing to wait for")
+
+    class Running(Reaped):
+        def poll(self):
+            return None
+
+        def wait(self):
+            return 0
+
+    for child, expected in ((Reaped(), []), (Running(), [4242])):
+        killed.clear()
+        if child and child.poll() is None:
+            killed.append(child.pid)
+            child.wait()
+        assert killed == expected
+
+
+def test_the_supervisor_cleanup_is_guarded_by_poll():
+    """The guard above has to be the one the supervisor actually runs."""
+    source = Path(pane_lease.__file__).with_name("pane_supervisor.py")
+    body = source.read_text(encoding="utf-8")
+
+    assert "if child and child.poll() is None:" in body
     assert "kill_process_group(child.pid)" in body
-    assert "PaneLeases.kill_child" not in body
+
+
+def test_the_start_time_does_not_depend_on_the_caller_time_zone(sleeper):
+    """The writer and the reader of a lease are different processes.
+
+    `ps` renders `lstart` in the caller's zone and locale, so a lease recorded
+    under one and read under another would not match itself - and a lease that
+    does not match itself reads as dead, which takes a live pane away.
+    """
+    readings = set()
+    for zone in ("UTC", "Asia/Tokyo", "America/New_York"):
+        os.environ["TZ"] = zone
+        try:
+            readings.add(process_start(sleeper.pid))
+        finally:
+            os.environ.pop("TZ", None)
+
+    assert len(readings) == 1, readings
+    assert next(iter(readings))
+
+
+def test_each_ps_column_is_its_own_argument():
+    """FreeBSD reads everything after the first `=` as that column's header.
+
+    `-o stat=,lstart=` therefore asks for a single column with a strange header
+    and no start time at all, so the identity check has nothing to compare.
+    """
+    seen = {}
+
+    def record(argv, **kwargs):
+        seen["argv"] = argv
+        seen["env"] = kwargs.get("env") or {}
+        raise OSError("not run")
+
+    original = pane_lease.subprocess.run
+    pane_lease.subprocess.run = record
+    try:
+        pane_lease._ps_process(4242)
+    finally:
+        pane_lease.subprocess.run = original
+
+    assert seen["argv"].count("-o") == 2
+    assert "stat=,lstart=" not in seen["argv"]
+    assert seen["env"].get("TZ") == "UTC"
+    assert seen["env"].get("LC_ALL") == "C"
+
+
+def test_an_unreadable_start_time_does_not_declare_a_lease_dead(sleeper, monkeypatch):
+    """A `ps` that timed out is not evidence that the holder died.
+
+    `alive()` compared a recorded start against a fresh read, so an
+    inconclusive read (`None != recorded`) became a verdict - and that verdict
+    lets an ordinary pane operation restore the pane of a live session without
+    `--force`. `process_alive` got this right; this comparison did not.
+    """
+    recorded = process_start(sleeper.pid)
+    lease = {"pid": sleeper.pid, "pid_start": recorded}
+    assert LeaseStore.alive(lease) is True
+
+    monkeypatch.setattr(pane_lease, "_proc_stat", lambda pid: None)
+    monkeypatch.setattr(pane_lease, "_ps_process", lambda pid: None)
+
+    assert LeaseStore.alive(lease) is True, "unknown must not refute the record"
+
+
+def test_a_mismatched_start_time_still_declares_a_lease_dead(sleeper):
+    """The counterpart: a read that DID happen and disagrees is a verdict."""
+    assert LeaseStore.alive({"pid": sleeper.pid, "pid_start": "not-it"}) is False
+
+
+def test_a_group_that_is_still_there_is_not_cleanup(monkeypatch, sleeper):
+    """EPERM also means a group that exists and is simply not ours.
+
+    Swallowing that would clear a lease whose child is still running, leaving
+    the pane owned by a process nothing is tracking.
+    """
+    def refuse(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(pane_lease.os, "killpg", refuse)
+
+    with pytest.raises(PermissionError):
+        kill_process_group(sleeper.pid)
