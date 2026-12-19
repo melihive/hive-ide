@@ -4,6 +4,8 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.1.4] - 2026-12-19
+
 ### Fixed
 
 - **Pane leases are inspected the same way on macOS as on Linux.** Both process
