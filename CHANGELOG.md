@@ -4,6 +4,73 @@ All notable changes to `hive-ide` will be documented in this file.
 
 ## Unreleased
 
+## [4.2.0] - 2027-01-01
+
+### Added
+
+- **`current-plan --no-editor` lets a caller refuse the blocking editor
+  fallback.** With no plan pane to open, `plan` fell back to a full-screen
+  editor in the caller's own terminal - which for an automated caller means a
+  shell that hangs forever: the editor never draws, never receives a keystroke
+  and never exits. A caller that knows it cannot drive one now passes
+  `--no-editor` and gets a refusal (`editor_refused`, exit 2) that says why
+  nothing was opened, keeping three cases apart that used to read alike: this
+  session has no plan pane, the plan pane could not be reopened from here, and
+  this session's panes could not be read at all. The refusal is the caller's to
+  make and is never inferred - an earlier attempt to decide it automatically
+  from `isatty` was withdrawn, because a redirected stdout still renders
+  through `/dev/tty`, `subprocess.run` inherits descriptors that a replaced
+  `sys.stdout` object does not describe, and a background process group passes
+  the probe while the editor sits stopped by SIGTTIN holding the workspace
+  mutation lock.
+
+### Fixed
+
+- **A long-lived agent process no longer lends its pane identity to every
+  conversation it hosts.** Started from one pane, it exports that pane's
+  workspace key, session id and `TMUX_PANE` into its whole environment, so
+  every conversation it went on to host inherited them and claimed the
+  originating pane - filing work under a session it had nothing to do with.
+  The pane's own pid now rides the existing identity query, costing no extra
+  round-trip, and a hook whose process is not a descendant of that pane no
+  longer claims an unowned conversation. Because the hop that can read the
+  ancestry is not the hop that makes the claim, the verdict is carried forward
+  explicitly as `--identity-inherited` rather than recomputed where the answer
+  is no longer available. An owned conversation still routes to its owner, as
+  before; only the claim of an unowned one is refused.
+
+- **The caller guard can say which pane it is in.** `pane_is_caller` answered
+  "unknown" whenever it could not settle membership from the environment
+  alone, and a caller the kernel plainly places inside a pane could even draw a
+  firm "no". It now asks the kernel: the caller's ancestry is walked against
+  the live pane list. An exclusion additionally requires the target pane's own
+  row to be present and alive and a complete descriptor scan - absence of
+  evidence is not evidence of absence - while a positive match needs neither.
+  Dead panes are skipped. A popup keeps its "no", and an unreadable process
+  table on a live server still defers rather than guessing.
+
+- **Steering the plan pane's viewer no longer claims it is showing the new
+  plan.** After the session's plan was relinked, `plan` steered whatever
+  viewer the pane already had open and reported success without establishing
+  which file that viewer had been launched on. It now reads the operand from
+  the viewer's own argv, resolving a relative path against that viewer's
+  working directory rather than the command's, and says one of three things:
+  steered, and it was started on this path; it was not started on this path,
+  so close it and run `plan` again or `plan --force`; or its file could not be
+  read. Two candidate viewers in the pane tree reads as unknown instead of
+  picking one. Nothing is respawned unasked.
+
+- **A refused plan-pane refresh reaches the caller.** `plan-set` discarded the
+  result of `refresh_plan_pane`, so a refusal was indistinguishable from a
+  completed refresh. The returned record now carries `pane_refresh_refused`
+  alongside the existing `pane_refresh_deferred`.
+
+- **A non-UTF-8 process name no longer escapes a read-only probe.** Reading
+  `/proc/<pid>/stat` raised `UnicodeDecodeError` out of a function whose whole
+  contract is to answer or return `None`, and a symlink loop under a path being
+  compared raised `RuntimeError` from `Path.resolve()` on Python 3.10 through
+  3.12. Both are now tolerated in place.
+
 ## [4.1.4] - 2026-12-19
 
 ### Fixed
