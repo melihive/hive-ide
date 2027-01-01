@@ -2861,34 +2861,47 @@ class Frame:
                 2,
             )
         # The last resort is a BLOCKING full-screen editor in this caller's own
-        # terminal, which is right for a person and wrong for everything else. An
-        # agent runs its commands on pipes, so the editor it starts here never
-        # draws, never gets a keystroke and never exits: the shell hangs, which
-        # is the report this guard answers. Refused two ways - because the caller
-        # said so, and because there is no terminal to run it in - and the two
-        # are reported apart, since one is a choice and the other a fact.
-        refused_by = (
-            "caller" if not editor else None if self._caller_has_a_terminal() else "no_terminal"
-        )
-        if refused_by is not None:
+        # terminal, which is right for a person and wrong for everything else: an
+        # agent runs its commands on pipes, so the editor never draws, never gets
+        # a keystroke and never exits, and the shell hangs.
+        #
+        # Only the CALLER can refuse it. Deciding for them from `isatty` was
+        # tried and withdrawn: review demonstrated on real ptys that it refuses
+        # callers who are entitled to the editor - `hive-ide plan >file` from a
+        # person's own terminal still renders, because micro draws through
+        # `/dev/tty` and does not care that stdout was redirected - and that
+        # `subprocess.run` inherits DESCRIPTORS, which a redirected `sys.stdout`
+        # does not describe. Doing it properly means a controlling-terminal and
+        # foreground-group probe, and a decision about configured editors that
+        # need no terminal at all (`code --reuse-window`); that is a task on the
+        # plan, not a guess made here. An unattended caller passes the flag.
+        if not editor:
+            # The same three cases the refusal above distinguishes. This is
+            # reached for a pane that could not be read and for the caller's OWN
+            # pane too, so claiming the session has none would be wrong in two of
+            # them (review).
+            if roles is None:
+                no_pane_detail = "this session's panes could not be read"
+            elif pane_id:
+                no_pane_detail = (
+                    f"the plan pane {pane_id} could not be reopened from here"
+                )
+            else:
+                no_pane_detail = "this session has no plan pane"
             raise CommandOutcome(
                 {
                     "ok": False,
                     "reason": "editor_refused",
-                    "refused_by": refused_by,
+                    "refused_by": "caller",
                     "session_id": record["id"],
                     "plan": str(path),
                     "pane": pane_id,
+                    "panes_unknown": roles is None,
                     "message": (
-                        f"Nothing was opened: this session has no plan pane, and"
-                        f" the only way left to show a plan is a blocking editor"
-                        f" in this terminal, which "
-                        + (
-                            "the caller refused."
-                            if refused_by == "caller"
-                            else "there is no terminal for."
-                        )
-                        + f" Give the session a plan pane with `hive-ide repair"
+                        f"Nothing was opened: {no_pane_detail}, and the only way"
+                        f" left to show a plan is a blocking editor in this"
+                        f" terminal, which the caller refused. Give the session a"
+                        f" plan pane with `hive-ide repair"
                         f" --session-id={record['id']}`, or read {path} directly."
                     ),
                 },
@@ -2907,28 +2920,6 @@ class Frame:
             "opened": "terminal",
             "action": "terminal",
         }
-
-    @staticmethod
-    def _caller_has_a_terminal() -> bool:
-        """Can a blocking full-screen editor actually run here?
-
-        Both ends, because such an editor reads keystrokes and draws: a caller
-        with a terminal on only one of them cannot drive it.
-
-        A closed or absent stream is not a terminal either, and both are decided
-        by asking and catching: an agent harness can hand a command a stdin of
-        None, whose `isatty` raises AttributeError, and a closed one raises
-        ValueError. An explicit `is None` test in front of that was redundant
-        with the handler - the mutation gate could not observe its removal - so
-        the handler is the one place this is settled.
-        """
-        for stream in (sys.stdin, sys.stdout):
-            try:
-                if not stream.isatty():
-                    return False
-            except (AttributeError, ValueError, OSError):
-                return False
-        return True
 
     def _focus_only_wake(self, record: dict[str, Any], pane_id: str) -> dict[str, Any]:
         """Wake the session in its own agent pane, or focus the pane and say why not.

@@ -4434,10 +4434,6 @@ def test_current_plan_opens_linked_file_outside_the_frame(tmp_path, monkeypatch)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
-    # The editor is BLOCKING, so it is only started where there is a terminal to
-    # block. pytest captures both streams, so this caller has to own one before
-    # the fallback will run at all.
-    monkeypatch.setattr(Frame, "_caller_has_a_terminal", staticmethod(lambda: True))
     result = frame.current_plan(record)
 
     assert result["opened"] == "terminal"

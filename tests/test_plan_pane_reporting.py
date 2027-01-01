@@ -278,17 +278,26 @@ class _Store:
 class _Fallback(Frame):
     """A frame with no plan pane, so `current_plan` reaches its last resort."""
 
-    def __init__(self, tmp_path, *, terminal):
+    def __init__(self, tmp_path, *, roles={}, pane_verdict=None):
         self.store = _Store()
         self._plan = tmp_path / "plan.md"
         self._plan.write_text("# plan\n")
-        self._terminal = terminal
+        self._roles, self._pane_verdict = roles, pane_verdict
 
     def plan_path(self, record):
         return self._plan
 
     def role_panes(self, session_id):
-        return {}
+        return self._roles
+
+    def pane_is_caller(self, pane_id):
+        return self._pane_verdict
+
+    def _pane_has_micro(self, pane_id):
+        return False
+
+    def ensure_key_bindings(self):
+        return False
 
     def caller_server(self):
         return False
@@ -299,20 +308,16 @@ class _Fallback(Frame):
     def _editor_argv(self):
         return ["micro"]
 
-    def _caller_has_a_terminal(self):
-        return self._terminal
-
 
 def _no_lease(monkeypatch):
     monkeypatch.setattr("hive_ide.pane_lease.LeaseStore.live", lambda self, sid: None)
     monkeypatch.setattr("hive_ide.pane_lease.PaneLeases.check", lambda *a, **k: None)
 
 
-def test_a_caller_without_a_terminal_is_not_handed_a_blocking_editor(
-    tmp_path, monkeypatch
-):
-    """The reported hang. An agent runs its commands on pipes, so the editor
-    started here never draws, never gets a keystroke and never exits."""
+def test_a_caller_can_refuse_the_blocking_editor(tmp_path, monkeypatch):
+    """The reported hang: with no plan pane, `plan` starts a BLOCKING full-screen
+    editor in the caller's own terminal. An agent runs its commands on pipes, so
+    that editor never draws, never gets a keystroke and never exits."""
     from hive_ide.frame import CommandOutcome
 
     _no_lease(monkeypatch)
@@ -320,39 +325,59 @@ def test_a_caller_without_a_terminal_is_not_handed_a_blocking_editor(
         "hive_ide.frame.subprocess.run",
         lambda *a, **k: pytest.fail("a blocking editor was started"),
     )
-    frame = _Fallback(tmp_path, terminal=False)
-
-    with pytest.raises(CommandOutcome) as refusal:
-        frame.current_plan({"id": "s1"})
-
-    payload = refusal.value.payload
-    assert payload["reason"] == "editor_refused"
-    assert payload["refused_by"] == "no_terminal"
-    assert payload["ok"] is False
-    assert "no terminal for" in payload["message"]
-
-
-def test_a_caller_can_refuse_the_editor_even_with_a_terminal(tmp_path, monkeypatch):
-    """What the report asked for: a caller that must not be blocked says so."""
-    from hive_ide.frame import CommandOutcome
-
-    _no_lease(monkeypatch)
-    monkeypatch.setattr(
-        "hive_ide.frame.subprocess.run",
-        lambda *a, **k: pytest.fail("a blocking editor was started"),
-    )
-    frame = _Fallback(tmp_path, terminal=True)
+    frame = _Fallback(tmp_path)
 
     with pytest.raises(CommandOutcome) as refusal:
         frame.current_plan({"id": "s1"}, editor=False)
 
     payload = refusal.value.payload
+    assert payload["reason"] == "editor_refused"
     assert payload["refused_by"] == "caller"
-    assert "the caller refused" in payload["message"]
+    assert payload["ok"] is False
+    assert "this session has no plan pane" in payload["message"]
 
 
-def test_a_caller_with_a_terminal_still_gets_its_editor(tmp_path, monkeypatch):
-    """The refusal must not take the editor from a person who asked for it."""
+def test_the_refusal_does_not_claim_a_pane_is_absent_when_it_is_unreadable(
+    tmp_path, monkeypatch
+):
+    """`role_panes` returns None for "could not look". The refusal above this one
+    already keeps those apart, and this one may not flatten them (review)."""
+    from hive_ide.frame import CommandOutcome
+
+    _no_lease(monkeypatch)
+    frame = _Fallback(tmp_path, roles=None)
+
+    with pytest.raises(CommandOutcome) as refusal:
+        frame.current_plan({"id": "s1"}, editor=False)
+
+    payload = refusal.value.payload
+    assert payload["panes_unknown"] is True
+    assert "could not be read" in payload["message"]
+    assert "has no plan pane" not in payload["message"]
+
+
+def test_the_refusal_names_a_pane_it_could_not_reopen(tmp_path, monkeypatch):
+    """Reached for the caller's OWN plane pane too - after quitting the viewer,
+    `plan --no-editor` in the plan pane's shell. Telling that caller the session
+    has no plan pane, and to repair it, would be wrong twice over (review)."""
+    from hive_ide.frame import CommandOutcome
+
+    _no_lease(monkeypatch)
+    frame = _Fallback(tmp_path, roles={"plan": "%5"}, pane_verdict=True)
+
+    with pytest.raises(CommandOutcome) as refusal:
+        frame.current_plan({"id": "s1"}, editor=False)
+
+    payload = refusal.value.payload
+    assert payload["pane"] == "%5"
+    assert "%5 could not be reopened" in payload["message"]
+
+
+def test_a_caller_that_said_nothing_still_gets_its_editor(tmp_path, monkeypatch):
+    """The refusal is the caller's to make. Deciding it from `isatty` was tried
+    and withdrawn: review showed on real ptys that it refuses callers entitled to
+    the editor - `hive-ide plan >file` from a person's own terminal renders fine,
+    because micro draws through `/dev/tty`."""
     _no_lease(monkeypatch)
     started = []
     monkeypatch.setattr(
@@ -360,52 +385,7 @@ def test_a_caller_with_a_terminal_still_gets_its_editor(tmp_path, monkeypatch):
         lambda argv, *a, **k: started.append(list(argv))
         or SimpleNamespace(returncode=0),
     )
-    frame = _Fallback(tmp_path, terminal=True)
+    frame = _Fallback(tmp_path)
 
     assert frame.current_plan({"id": "s1"})["opened"] == "terminal"
     assert started == [["micro", str(frame._plan)]]
-
-
-@pytest.mark.parametrize(
-    "stdin, stdout, expected",
-    [
-        (True, True, True),
-        (True, False, False),
-        (False, True, False),
-        (None, True, False),
-    ],
-    ids=["both", "no stdout", "no stdin", "stdin absent"],
-)
-def test_a_terminal_means_both_ends(monkeypatch, stdin, stdout, expected):
-    """A full-screen editor reads keystrokes AND draws, so one end is not enough.
-
-    An absent stream is not a terminal either - an agent harness can hand a
-    command a closed stdin.
-    """
-    monkeypatch.setattr(
-        "hive_ide.frame.sys",
-        SimpleNamespace(
-            stdin=None if stdin is None else SimpleNamespace(isatty=lambda: stdin),
-            stdout=SimpleNamespace(isatty=lambda: stdout),
-        ),
-    )
-
-    assert Frame._caller_has_a_terminal() is expected
-
-
-def test_a_stream_that_will_not_answer_is_not_a_terminal(monkeypatch):
-    """`isatty` raises on a closed file, and this question cannot be the thing
-    that takes a command down."""
-
-    def explode():
-        raise ValueError("I/O operation on closed file")
-
-    monkeypatch.setattr(
-        "hive_ide.frame.sys",
-        SimpleNamespace(
-            stdin=SimpleNamespace(isatty=explode),
-            stdout=SimpleNamespace(isatty=lambda: True),
-        ),
-    )
-
-    assert Frame._caller_has_a_terminal() is False

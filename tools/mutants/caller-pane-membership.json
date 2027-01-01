@@ -41,6 +41,18 @@
     {
       "name": "an-absent-stream-is-a-terminal",
       "reason": "The `stream is None` clause it pinned is gone: redundant with the AttributeError handler, which answers the same for a stdin of None, so removing it was unobservable. Still covered behaviourally by the 'stdin absent' case of test_a_terminal_means_both_ends. 2027-01-01."
+    },
+    {
+      "name": "the-blocking-editor-runs-without-a-terminal",
+      "reason": "The automatic refusal it pinned was withdrawn. Review demonstrated on real ptys that an isatty reading refuses callers entitled to the editor (`plan >file` still renders, because micro draws through /dev/tty) and that subprocess.run inherits descriptors a redirected sys.stdout does not describe. Carried as a plan task instead. 2027-01-01."
+    },
+    {
+      "name": "one-end-is-a-terminal-enough",
+      "reason": "Same withdrawal: there is no _caller_has_a_terminal to mutate. 2027-01-01."
+    },
+    {
+      "name": "a-stream-that-will-not-answer-takes-the-command-down",
+      "reason": "Same withdrawal. The closed-stdout delivery problem review found downstream of it is a plan task. 2027-01-01."
     }
   ],
   "mutants": [
@@ -185,32 +197,25 @@
       "why": "An editor can open a second file without its argv changing, so the report may claim only the launch."
     },
     {
-      "name": "the-blocking-editor-runs-without-a-terminal",
-      "file": "hive_ide/frame.py",
-      "old": "        refused_by = (\n            \"caller\" if not editor else None if self._caller_has_a_terminal() else \"no_terminal\"\n        )",
-      "new": "        refused_by = \"caller\" if not editor else None",
-      "why": "Finding 5: an agent runs its commands on pipes, so the editor started here never draws, never gets a keystroke and never exits - the reported hang."
-    },
-    {
       "name": "the-callers-refusal-is-ignored",
       "file": "hive_ide/frame.py",
-      "old": "            \"caller\" if not editor else None if self._caller_has_a_terminal() else \"no_terminal\"",
-      "new": "            None if self._caller_has_a_terminal() else \"no_terminal\"",
+      "old": "        if not editor:\n            # The same three cases the refusal above distinguishes.",
+      "new": "        if False:\n            # The same three cases the refusal above distinguishes.",
       "why": "A caller that cannot be blocked asks on the command line; ignoring it is the whole bug it reports."
     },
     {
-      "name": "one-end-is-a-terminal-enough",
+      "name": "the-refusal-claims-an-unreadable-pane-is-absent",
       "file": "hive_ide/frame.py",
-      "old": "        for stream in (sys.stdin, sys.stdout):",
-      "new": "        for stream in (sys.stdout,):",
-      "why": "A full-screen editor reads keystrokes and draws; a caller with a terminal on one end only cannot drive it."
+      "old": "            if roles is None:\n                no_pane_detail = \"this session's panes could not be read\"",
+      "new": "            if False:\n                no_pane_detail = \"this session's panes could not be read\"",
+      "why": "role_panes returns None for 'could not look'; the refusal above this one keeps that apart from absence and this one may not flatten it."
     },
     {
-      "name": "a-stream-that-will-not-answer-takes-the-command-down",
+      "name": "the-refusal-ignores-a-pane-it-could-not-reopen",
       "file": "hive_ide/frame.py",
-      "old": "            except (AttributeError, ValueError, OSError):\n                return False",
-      "new": "            except AttributeError:\n                return False",
-      "why": "isatty raises ValueError on a closed file, and this question must not be what fails a command."
+      "old": "            elif pane_id:\n                no_pane_detail = (\n                    f\"the plan pane {pane_id} could not be reopened from here\"\n                )",
+      "new": "            elif False:\n                no_pane_detail = (\n                    f\"the plan pane {pane_id} could not be reopened from here\"\n                )",
+      "why": "Reached for the caller's own plan pane too, where telling them the session has none and to repair it is wrong twice over."
     }
   ]
 }
