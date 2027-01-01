@@ -1,0 +1,98 @@
+{
+  "gate": "tests/test_inherited_pane_identity.py",
+  "note": "A hook wearing an inherited pane identity must not claim a conversation, and must still route an owned one. Each mutant is a way the check could look present and either cover nothing or refuse too much.",
+  "retired": [],
+  "mutants": [
+    {
+      "name": "the-inherited-verdict-is-ignored",
+      "file": "hive_ide/hook.py",
+      "old": "        if inherited:\n            # Nobody owns this conversation, and the only thing naming a session",
+      "new": "        if False:\n            # Nobody owns this conversation, and the only thing naming a session",
+      "why": "The defect itself: a conversation hosted for another pane is claimed by whichever session the inherited environment named."
+    },
+    {
+      "name": "an-unknown-verdict-also-refuses",
+      "file": "hive_ide/hook.py",
+      "old": "        if inherited:\n            # Nobody owns this conversation",
+      "new": "        if inherited is not None:\n            # Nobody owns this conversation",
+      "why": "Unknown is not a verdict. Refusing when the pane simply cannot be checked drops every event from a relayed hop, a test and a one-off invocation."
+    },
+    {
+      "name": "the-probe-is-asked-on-a-relayed-hop",
+      "file": "hive_ide/hook.py",
+      "old": "        inherited = (\n            None\n            if relayed\n            else IdeHook._pane_identity_is_inherited(",
+      "new": "        inherited = (\n            IdeHook._pane_identity_is_inherited(\n                os.environ.get(IdeHook.ENV_TMUX_SOCKET)\n            )\n            if True\n            else IdeHook._pane_identity_is_inherited(",
+      "why": "A relayed hop runs under `tmux run-shell` on the IDE server, so the only pane it can see is the server's: asking would call every relayed write inherited."
+    },
+    {
+      "name": "an-unwalkable-tree-reads-as-inherited",
+      "file": "hive_ide/hook.py",
+      "old": "        ours = process_is_ancestor(pane_pid, os.getpid())\n        return None if ours is None else not ours",
+      "new": "        ours = process_is_ancestor(pane_pid, os.getpid())\n        return not ours",
+      "why": "`not None` is True, so an ancestry that could not be read would be reported as a foreign pane rather than as no answer."
+    },
+    {
+      "name": "a-tmux-that-refused-is-believed",
+      "file": "hive_ide/hook.py",
+      "old": "        if result.returncode != 0:\n            return None\n        try:\n            pane_pid = int(result.stdout.strip())",
+      "new": "        try:\n            pane_pid = int(result.stdout.strip())",
+      "why": "A failed `display-message` still has stdout; reading a pid out of a refused command invents a pane to compare against."
+    },
+    {
+      "name": "a-missing-pane-id-is-probed-anyway",
+      "file": "hive_ide/hook.py",
+      "old": "        pane = os.environ.get(\"TMUX_PANE\")\n        if not pane:\n            return None",
+      "new": "        pane = os.environ.get(\"TMUX_PANE\")\n        if not pane:\n            pane = \"%0\"",
+      "why": "With no pane id there is nothing to compare; substituting one asks tmux about an unrelated pane and answers from it."
+    },
+    {
+      "name": "reaching-the-top-proves-presence",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        if current <= 1:\n            # The top, reached and read the whole way: proven absent. Checked\n            # after the match, because pid 1 is a legitimate candidate and is\n            # every process's ancestor.\n            return False",
+      "new": "        if current <= 1:\n            # The top, reached and read the whole way: proven absent. Checked\n            # after the match, because pid 1 is a legitimate candidate and is\n            # every process's ancestor.\n            return True",
+      "why": "The bug this walk was written with: terminating at pid 1 reported the candidate as found, making every process an ancestor of every other and the whole check vacuous."
+    },
+    {
+      "name": "an-unreadable-parent-proves-absence",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        if current is None:\n            # An unreadable parent ends what can be SEEN, not the tree. Saying\n            # \"not an ancestor\" here would be a guess about the part above it.\n            return None",
+      "new": "        if current is None:\n            return False",
+      "why": "A parent that cannot be read hides the rest of the chain; calling that absence turns a permissions problem into a refusal."
+    },
+    {
+      "name": "the-match-is-tested-after-the-top",
+      "file": "hive_ide/pane_lease.py",
+      "old": "        if current == candidate:\n            return True\n        if current <= 1:",
+      "new": "        if current <= 1:\n            return False\n        if current == candidate:",
+      "why": "pid 1 is a legitimate candidate and is everyone's ancestor; testing the terminator first answers False for it."
+    },
+    {
+      "name": "the-walk-gives-up-after-one-hop",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    for _hop in range(64):\n        if current is None:",
+      "new": "    for _hop in range(1):\n        if current is None:",
+      "why": "A pane process is several hops above a hook; a bound that short answers unknown for every real ancestry."
+    },
+    {
+      "name": "the-parent-is-read-from-the-state-field",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    stat = _proc_stat(pid)\n    if stat is not None:\n        try:\n            return int(stat[1])",
+      "new": "    stat = _proc_stat(pid)\n    if stat is not None:\n        try:\n            return int(stat[0])",
+      "why": "Index 0 after the comm split is the run state, not `ppid`; reading it walks to a pid that has nothing to do with the tree."
+    },
+    {
+      "name": "ps-answers-in-the-callers-locale",
+      "file": "hive_ide/pane_lease.py",
+      "old": "            [\"ps\", \"-o\", \"ppid=\", \"-p\", str(pid)],\n            capture_output=True,\n            text=True,\n            timeout=5,\n            env={**os.environ, \"LC_ALL\": \"C\"},",
+      "new": "            [\"ps\", \"-o\", \"ppid=\", \"-p\", str(pid)],\n            capture_output=True,\n            text=True,\n            timeout=5,",
+      "why": "The same lesson as the start-time probe: a reading rendered in the caller's locale is not comparable to one taken anywhere else."
+    },
+    {
+      "name": "a-refused-ps-is-parsed",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    if result.returncode != 0:\n        return None\n    reported = result.stdout.strip()",
+      "new": "    reported = result.stdout.strip()",
+      "why": "`ps` on a pid that has gone exits non-zero; parsing its output anyway reads a parent for a process that is not there."
+    }
+  ]
+}
