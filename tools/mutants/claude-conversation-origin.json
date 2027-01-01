@@ -1,0 +1,82 @@
+{
+  "gate": "tests/test_claude_conversation_origin.py",
+  "note": "A claude conversation's recorded origin, and the hook refusal built on it. Each mutant is a way the probe could look present and answer nothing, or answer the wrong directory.",
+  "retired": [
+    {
+      "name": "a-cut-record-is-parsed",
+      "reason": "The guard it targeted is gone. Dropping the last line of a bounded read was unobservable \u2014 a truncated JSON object has no closing brace, so json.loads rejects it anyway \u2014 and it would have discarded a whole record whenever the bound landed on a newline. Removed 2027-01-01."
+    }
+  ],
+  "mutants": [
+    {
+      "name": "the-claude-probe-is-never-reached",
+      "file": "hive_ide/drivers.py",
+      "old": "            if self.conversation_probe == \"claude\":\n                return ConversationProbe.claude_origin(reference)",
+      "new": "            if self.conversation_probe == \"claude\":\n                return None",
+      "why": "The defect itself: the probe exists but the driver answers None for claude, so the hook's refusal is dead code again."
+    },
+    {
+      "name": "only-the-first-record-is-read",
+      "file": "hive_ide/drivers.py",
+      "old": "            for line in data.split(b\"\\n\"):",
+      "new": "            for line in data.split(b\"\\n\")[:1]:",
+      "why": "Reading only the head record, as the codex probe does, answers None for every claude transcript: the first record is bookkeeping with no directory."
+    },
+    {
+      "name": "the-last-directory-wins",
+      "file": "hive_ide/drivers.py",
+      "old": "                cwd = record.get(\"cwd\")\n                if isinstance(cwd, str) and cwd:\n                    return cwd\n        return None",
+      "new": "                cwd = record.get(\"cwd\")\n                if isinstance(cwd, str) and cwd:\n                    origin = cwd\n        return locals().get(\"origin\")",
+      "why": "Taking the last recorded directory reports wherever the conversation was most recently resumed, not where it began."
+    },
+    {
+      "name": "an-unreadable-transcript-stops-the-walk",
+      "file": "hive_ide/drivers.py",
+      "old": "                    data = handle.read(ConversationProbe.CLAUDE_HEAD_BYTES)\n            except OSError:\n                continue",
+      "new": "                    data = handle.read(ConversationProbe.CLAUDE_HEAD_BYTES)\n            except OSError:\n                return None",
+      "why": "One unreadable project directory must not hide a transcript readable in another; it is a blind spot, not an answer."
+    },
+    {
+      "name": "a-non-conversation-reference-is-probed",
+      "file": "hive_ide/drivers.py",
+      "old": "        if not ConversationProbe.UUID_RE.fullmatch(reference):\n            return None\n        root = ConversationProbe.claude_root()",
+      "new": "        if False:\n            return None\n        root = ConversationProbe.claude_root()",
+      "why": "A reference that is not a conversation id has no transcript to place it; probing one invites a path built from arbitrary text."
+    },
+    {
+      "name": "an-empty-directory-string-counts",
+      "file": "hive_ide/drivers.py",
+      "old": "                if isinstance(cwd, str) and cwd:\n                    return cwd\n        return None",
+      "new": "                if isinstance(cwd, str):\n                    return cwd\n        return None",
+      "why": "An empty `cwd` is not a directory; returning it makes the caller compare against \"\" and refuse everything."
+    },
+    {
+      "name": "the-hook-claims-a-foreign-claude-conversation",
+      "file": "hive_ide/hook.py",
+      "old": "        probe = getattr(driver, \"conversation_origin\", None)\n        origin = probe(reference) if callable(probe) else None\n        if not origin:\n            return store, session_id, False",
+      "new": "        probe = getattr(driver, \"conversation_origin\", None)\n        origin = probe(reference) if callable(probe) else None\n        return store, session_id, False",
+      "why": "Skipping the origin comparison altogether is the behaviour this phase removes: every new conversation claimed by whichever session the environment named."
+    },
+    {
+      "name": "an-unknown-origin-refuses-the-event",
+      "file": "hive_ide/hook.py",
+      "old": "        if not origin:\n            return store, session_id, False",
+      "new": "        if not origin:\n            return store, session_id, True",
+      "why": "Unknown is not a verdict. Turning an unreadable transcript into a refusal drops a session's own turns."
+    },
+    {
+      "name": "the-working-dir-root-is-dropped",
+      "file": "hive_ide/hook.py",
+      "old": "        for root in (store.workspace_key, record.get(\"working_dir\")):",
+      "new": "        for root in (store.workspace_key,):",
+      "why": "A workspace can host a session rooted elsewhere, and that root places the conversation just as well as the workspace does."
+    },
+    {
+      "name": "an-established-owner-is-overridden",
+      "file": "hive_ide/hook.py",
+      "old": "        if owner is not None:\n            if owner.get(\"id\") == session_id:",
+      "new": "        if False:\n            if owner.get(\"id\") == session_id:",
+      "why": "Ownership outranks the origin; checking the origin first would divert an established conversation's activity on the strength of where it started."
+    }
+  ]
+}

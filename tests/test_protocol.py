@@ -6885,8 +6885,12 @@ def test_hook_keeps_a_new_conversation_started_in_the_sessions_working_dir(
 
 
 def test_hook_keeps_a_new_conversation_whose_origin_is_unknown(tmp_path, monkeypatch):
-    """Unknown is not a verdict. A driver that records no origin — claude — never
-    had the shared-daemon problem, so an unanswerable check must not refuse."""
+    """Unknown is not a verdict: an unanswerable check must not refuse.
+
+    `no-origin` is not a conversation id, so no probe can place it — which is the
+    point. This read as "claude records no origin" until 4.1.5, when claude got a
+    probe of its own; the behaviour under test was never about the driver.
+    """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     store = StateStore(tmp_path / "state", workspace)
