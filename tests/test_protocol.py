@@ -783,7 +783,7 @@ def test_cli_current_plan_is_quiet_on_success(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Frame, "windows", lambda _self: {})
     focus_values = []
 
-    def fake_current_plan(_self, session, focus=False, force=False):
+    def fake_current_plan(_self, session, focus=False, force=False, editor=True):
         focus_values.append(focus)
         return {
             "session_id": session["id"],
@@ -836,7 +836,7 @@ def test_cli_current_plan_repairs_missing_working_dir_before_open(
     monkeypatch.setattr(Frame, "ensure", lambda _self, _record, **_kw: False)
     monkeypatch.setattr(Frame, "windows", lambda _self: {})
 
-    def fake_current_plan(_self, session, focus=False, force=False):
+    def fake_current_plan(_self, session, focus=False, force=False, editor=True):
         opened.append(session["working_dir"])
         return {"session_id": session["id"], "opened": "plan-pane"}
 
@@ -4434,6 +4434,10 @@ def test_current_plan_opens_linked_file_outside_the_frame(tmp_path, monkeypatch)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr("hive_ide.frame.subprocess.run", fake_run)
+    # The editor is BLOCKING, so it is only started where there is a terminal to
+    # block. pytest captures both streams, so this caller has to own one before
+    # the fallback will run at all.
+    monkeypatch.setattr(Frame, "_caller_has_a_terminal", staticmethod(lambda: True))
     result = frame.current_plan(record)
 
     assert result["opened"] == "terminal"

@@ -7,7 +7,9 @@ returns the new path with a say that claims it is shown - but no micro command
 can change which file is open, so after a relink the pane keeps the old plan.
 """
 
+import contextlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -260,3 +262,150 @@ def test_a_refresh_that_happened_says_nothing_extra(tmp_path, monkeypatch):
     )
 
     assert "pane_refresh_refused" not in cli.cmd_plan_set(args)
+
+
+# -- finding 5: the blocking editor a caller cannot survive ----------------------
+
+
+class _Store:
+    """`current_plan` takes the workspace mutation lock; nothing here needs more."""
+
+    @contextlib.contextmanager
+    def mutation_lock(self):
+        yield
+
+
+class _Fallback(Frame):
+    """A frame with no plan pane, so `current_plan` reaches its last resort."""
+
+    def __init__(self, tmp_path, *, terminal):
+        self.store = _Store()
+        self._plan = tmp_path / "plan.md"
+        self._plan.write_text("# plan\n")
+        self._terminal = terminal
+
+    def plan_path(self, record):
+        return self._plan
+
+    def role_panes(self, session_id):
+        return {}
+
+    def caller_server(self):
+        return False
+
+    def caller_pane(self):
+        return None
+
+    def _editor_argv(self):
+        return ["micro"]
+
+    def _caller_has_a_terminal(self):
+        return self._terminal
+
+
+def _no_lease(monkeypatch):
+    monkeypatch.setattr("hive_ide.pane_lease.LeaseStore.live", lambda self, sid: None)
+    monkeypatch.setattr("hive_ide.pane_lease.PaneLeases.check", lambda *a, **k: None)
+
+
+def test_a_caller_without_a_terminal_is_not_handed_a_blocking_editor(
+    tmp_path, monkeypatch
+):
+    """The reported hang. An agent runs its commands on pipes, so the editor
+    started here never draws, never gets a keystroke and never exits."""
+    from hive_ide.frame import CommandOutcome
+
+    _no_lease(monkeypatch)
+    monkeypatch.setattr(
+        "hive_ide.frame.subprocess.run",
+        lambda *a, **k: pytest.fail("a blocking editor was started"),
+    )
+    frame = _Fallback(tmp_path, terminal=False)
+
+    with pytest.raises(CommandOutcome) as refusal:
+        frame.current_plan({"id": "s1"})
+
+    payload = refusal.value.payload
+    assert payload["reason"] == "editor_refused"
+    assert payload["refused_by"] == "no_terminal"
+    assert payload["ok"] is False
+    assert "no terminal for" in payload["message"]
+
+
+def test_a_caller_can_refuse_the_editor_even_with_a_terminal(tmp_path, monkeypatch):
+    """What the report asked for: a caller that must not be blocked says so."""
+    from hive_ide.frame import CommandOutcome
+
+    _no_lease(monkeypatch)
+    monkeypatch.setattr(
+        "hive_ide.frame.subprocess.run",
+        lambda *a, **k: pytest.fail("a blocking editor was started"),
+    )
+    frame = _Fallback(tmp_path, terminal=True)
+
+    with pytest.raises(CommandOutcome) as refusal:
+        frame.current_plan({"id": "s1"}, editor=False)
+
+    payload = refusal.value.payload
+    assert payload["refused_by"] == "caller"
+    assert "the caller refused" in payload["message"]
+
+
+def test_a_caller_with_a_terminal_still_gets_its_editor(tmp_path, monkeypatch):
+    """The refusal must not take the editor from a person who asked for it."""
+    _no_lease(monkeypatch)
+    started = []
+    monkeypatch.setattr(
+        "hive_ide.frame.subprocess.run",
+        lambda argv, *a, **k: started.append(list(argv))
+        or SimpleNamespace(returncode=0),
+    )
+    frame = _Fallback(tmp_path, terminal=True)
+
+    assert frame.current_plan({"id": "s1"})["opened"] == "terminal"
+    assert started == [["micro", str(frame._plan)]]
+
+
+@pytest.mark.parametrize(
+    "stdin, stdout, expected",
+    [
+        (True, True, True),
+        (True, False, False),
+        (False, True, False),
+        (None, True, False),
+    ],
+    ids=["both", "no stdout", "no stdin", "stdin absent"],
+)
+def test_a_terminal_means_both_ends(monkeypatch, stdin, stdout, expected):
+    """A full-screen editor reads keystrokes AND draws, so one end is not enough.
+
+    An absent stream is not a terminal either - an agent harness can hand a
+    command a closed stdin.
+    """
+    monkeypatch.setattr(
+        "hive_ide.frame.sys",
+        SimpleNamespace(
+            stdin=None if stdin is None else SimpleNamespace(isatty=lambda: stdin),
+            stdout=SimpleNamespace(isatty=lambda: stdout),
+        ),
+    )
+
+    assert Frame._caller_has_a_terminal() is expected
+
+
+def test_a_stream_that_will_not_answer_is_not_a_terminal(monkeypatch):
+    """`isatty` raises on a closed file, and this question cannot be the thing
+    that takes a command down."""
+
+    def explode():
+        raise ValueError("I/O operation on closed file")
+
+    monkeypatch.setattr(
+        "hive_ide.frame.sys",
+        SimpleNamespace(
+            stdin=SimpleNamespace(isatty=explode),
+            stdout=SimpleNamespace(isatty=lambda: True),
+        ),
+    )
+
+    assert Frame._caller_has_a_terminal() is False

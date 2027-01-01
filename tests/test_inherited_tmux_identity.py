@@ -279,6 +279,11 @@ def _plan_frame(
     # editor, which is the regression the review caught in the first version.
     monkeypatch.setattr(Frame, "caller_pane", lambda self: caller_pane)
     monkeypatch.setattr(Frame, "_editor_argv", lambda self: ["micro"])
+    # These callers own a terminal - that is the whole point of the ones below
+    # that keep the editor. pytest captures both streams, so it has to be said
+    # here, or the no-terminal refusal answers before the caller's identity is
+    # ever reached.
+    monkeypatch.setattr(Frame, "_caller_has_a_terminal", staticmethod(lambda: True))
     monkeypatch.setattr("hive_ide.pane_lease.LeaseStore.live", lambda self, sid: None)
     monkeypatch.setattr("hive_ide.pane_lease.PaneLeases.check", lambda *a, **k: None)
     return frame, plan

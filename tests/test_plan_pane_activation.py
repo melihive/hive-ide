@@ -303,12 +303,22 @@ def test_the_cli_forwards_force_to_the_viewer(monkeypatch):
     )
     monkeypatch.setattr(
         cli.Frame, "current_plan",
-        lambda self, record, focus=False, force=False: seen.update(force=force) or {},
+        lambda self, record, focus=False, force=False, editor=True: seen.update(
+            force=force, editor=editor
+        )
+        or {},
     )
     monkeypatch.setattr(cli, "_socket", lambda store, socket: "sock")
 
     args = argparse.Namespace(
-        session_id=None, tmux_socket=None, focus=False, force=True
+        session_id=None, tmux_socket=None, focus=False, force=True, no_editor=False
     )
     cli.cmd_current_plan(args)
-    assert seen == {"force": True}
+    assert seen == {"force": True, "editor": True}
+
+    # `--no-editor` has to reach the frame too, or the refusal it exists for can
+    # never happen: a caller that cannot be blocked asks for it on the command
+    # line and the fallback is decided deep inside `current_plan`.
+    args.no_editor = True
+    cli.cmd_current_plan(args)
+    assert seen == {"force": True, "editor": False}
