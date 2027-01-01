@@ -88,8 +88,14 @@ def arm(monkeypatch, tmp_path):
         monkeypatch.delenv("HIVE_IDE_TMUX_SOCKET", raising=False)
         monkeypatch.setattr(
             IdeHook,
-            "_pane_identity_is_inherited",
-            staticmethod(lambda _socket: inherited),
+            "_ide_context_from_environment",
+            staticmethod(
+                lambda *, relayed=False: (
+                    store.workspace_key,
+                    record["id"],
+                    inherited,
+                )
+            ),
         )
 
     return _arm
@@ -175,13 +181,6 @@ def test_a_relayed_hop_is_never_treated_as_inherited(tmp_path, monkeypatch):
     monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
     monkeypatch.setenv("HIVE_IDE_CONFIG", str(tmp_path / "missing-config.json"))
     monkeypatch.delenv("HIVE_IDE_TMUX_SOCKET", raising=False)
-    asked = []
-    monkeypatch.setattr(
-        IdeHook,
-        "_pane_identity_is_inherited",
-        staticmethod(lambda socket: asked.append(socket) or True),
-    )
-
     assert (
         IdeHook.main(
             [
@@ -198,83 +197,162 @@ def test_a_relayed_hop_is_never_treated_as_inherited(tmp_path, monkeypatch):
         == 0
     )
 
-    assert asked == []
     updated = store.find_session(record["id"])
     assert updated["agents"]["resume_ids"]["claude"] == REFERENCE
 
 
-def _fake_tmux(monkeypatch, stdout: str, *, returncode: int = 0):
+def test_a_relayed_hop_refuses_when_the_originating_hop_said_inherited(
+    tmp_path, monkeypatch
+):
+    """The verdict has to survive the relay, or it protects nothing in practice.
+
+    An agent pane has the socket marker set, so the originating hop relays and
+    returns before the claim is ever considered; the write happens on the relayed
+    hop, which cannot read the ancestry itself. Without the flag the whole check
+    was dead code in exactly the configuration it was written for.
+    """
+    store = _store(tmp_path)
+    record = _session(store, "ALPHA")
+    monkeypatch.setenv("HIVE_IDE_STATE_HOME", str(store.home))
+    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", store.workspace_key)
+    monkeypatch.setenv("HIVE_IDE_SESSION_ID", record["id"])
+    monkeypatch.setenv("HIVE_IDE_CONFIG", str(tmp_path / "missing-config.json"))
+    monkeypatch.delenv("HIVE_IDE_TMUX_SOCKET", raising=False)
+
+    assert (
+        IdeHook.main(
+            [
+                "--state-home",
+                str(store.home),
+                "--state",
+                "working",
+                "--driver",
+                "claude",
+                "--relayed",
+                "--identity-inherited",
+                json.dumps({"session_id": REFERENCE}),
+            ]
+        )
+        == 0
+    )
+
+    assert store.read("status", record["id"]) is None
+    updated = store.find_session(record["id"])
+    assert "claude" not in updated.get("agents", {}).get("resume_ids", {})
+
+
+def test_the_relay_passes_the_verdict_on(tmp_path, monkeypatch):
+    """`_relay` must put the flag in the command it hands to the tmux server."""
+    import argparse
+
+    parsed = argparse.Namespace(
+        state_home=str(tmp_path / "state"),
+        driver="claude",
+        state="working",
+        activity=None,
+        subagent=None,
+    )
+    monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", SOCKET)
+    sent = {}
+
     def run(argv, **kwargs):
-        assert "#{pane_pid}" in argv
-        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+        sent["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr("hive_ide.hook.subprocess.run", run)
 
+    assert IdeHook._relay(parsed, "/ws", "sid", {}, inherited=True) is True
+    assert "--identity-inherited" in sent["argv"][-1]
 
-def test_the_probe_calls_a_pane_ours_when_its_process_is_our_ancestor(monkeypatch):
-    monkeypatch.setenv("TMUX_PANE", "%22")
-    _fake_tmux(monkeypatch, "4242\n")
+    assert IdeHook._relay(parsed, "/ws", "sid", {}, inherited=False) is True
+    assert "--identity-inherited" not in sent["argv"][-1]
+
+    assert IdeHook._relay(parsed, "/ws", "sid", {}, inherited=None) is True
+    assert "--identity-inherited" not in sent["argv"][-1]
+
+
+def test_a_pane_whose_process_is_our_ancestor_is_ours(monkeypatch):
     monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: True)
 
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is False
+    assert IdeHook._inherited_verdict("4242") is False
 
 
-def test_the_probe_calls_a_pane_inherited_when_its_process_is_not_our_ancestor(
-    monkeypatch,
-):
-    monkeypatch.setenv("TMUX_PANE", "%22")
-    _fake_tmux(monkeypatch, "4242\n")
+def test_a_pane_whose_process_is_not_our_ancestor_was_inherited(monkeypatch):
     monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: False)
 
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is True
+    assert IdeHook._inherited_verdict("4242\n") is True
 
 
-def test_the_probe_cannot_tell_without_a_pane(monkeypatch):
-    """With no pane id there is nothing to compare against.
+def test_an_unwalkable_tree_cannot_tell(monkeypatch):
+    """An unreadable ancestry is not evidence that the pane is foreign."""
+    monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: None)
 
-    tmux is stubbed to ANSWER here, and the ancestry to say "not ours": if the
-    missing id were quietly replaced with a default pane, this would come back
-    `True` off a pane the process has no relationship to.
-    """
-    monkeypatch.delenv("TMUX_PANE", raising=False)
-    _fake_tmux(monkeypatch, "4242\n")
-    monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: False)
-
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is None
+    assert IdeHook._inherited_verdict("4242") is None
 
 
 @pytest.mark.parametrize(
-    "stdout, returncode",
-    [("4242\n", 1), ("not-a-pid\n", 0), ("", 0)],
-    ids=["tmux refused", "unparseable pid", "empty answer"],
+    "answer", ["", "not-a-pid", "   "], ids=["empty", "unparseable", "blank"]
 )
-def test_the_probe_cannot_tell_when_tmux_will_not_answer(
-    monkeypatch, stdout, returncode
-):
+def test_a_pane_pid_tmux_did_not_give_cannot_tell(answer):
+    assert IdeHook._inherited_verdict(answer) is None
+
+
+def test_a_tmux_answer_with_no_pid_field_cannot_tell(tmp_path, monkeypatch):
+    """An older tmux answering two fields must not be read as a third."""
     monkeypatch.setenv("TMUX_PANE", "%22")
-    _fake_tmux(monkeypatch, stdout, returncode=returncode)
+    monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", SOCKET)
+    monkeypatch.setenv("TMUX", f"/tmp/{SOCKET},1,0")
+    monkeypatch.delenv("HIVE_IDE_WORKSPACE_KEY", raising=False)
+    monkeypatch.delenv("HIVE_IDE_SESSION_ID", raising=False)
+    monkeypatch.setattr(
+        "hive_ide.hook.subprocess.run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "/ws\tsid\n", ""),
+    )
 
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is None
+    assert IdeHook._ide_context_from_environment() == ("/ws", "sid", None)
 
 
-def test_the_probe_cannot_tell_when_the_tree_cannot_be_walked(monkeypatch):
-    """An unreadable ancestry is not evidence that the pane is foreign."""
+def test_the_pane_pid_rides_the_existing_identity_query(monkeypatch):
+    """One round-trip, not two: the hook must not grow a second tmux call."""
     monkeypatch.setenv("TMUX_PANE", "%22")
-    _fake_tmux(monkeypatch, "4242\n")
-    monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: None)
+    monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", SOCKET)
+    monkeypatch.setenv("TMUX", f"/tmp/{SOCKET},1,0")
+    monkeypatch.delenv("HIVE_IDE_WORKSPACE_KEY", raising=False)
+    monkeypatch.delenv("HIVE_IDE_SESSION_ID", raising=False)
+    calls = []
 
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is None
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "/ws\tsid\t4242\n", "")
+
+    monkeypatch.setattr("hive_ide.hook.subprocess.run", run)
+    monkeypatch.setattr("hive_ide.hook.process_is_ancestor", lambda _pid, _me: False)
+
+    assert IdeHook._ide_context_from_environment() == ("/ws", "sid", True)
+    assert len(calls) == 1
+    assert calls[0][-1].endswith("#{pane_pid}")
 
 
-def test_the_probe_survives_a_tmux_that_cannot_be_run(monkeypatch):
-    monkeypatch.setenv("TMUX_PANE", "%22")
+def test_a_pane_id_from_another_server_is_not_consulted(monkeypatch):
+    """A pane id is unique only within one tmux server.
+
+    With the marker naming one server and `$TMUX` another, the pane is not
+    addressable here at all - and asking anyway would compare against a
+    real-but-unrelated pane whose pid is nobody's ancestor, reading as inherited
+    and suppressing a valid claim.
+    """
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    monkeypatch.setenv("HIVE_IDE_TMUX_SOCKET", SOCKET)
+    monkeypatch.setenv("TMUX", "/tmp/some-other-server,1,0")
+    monkeypatch.setenv("HIVE_IDE_WORKSPACE_KEY", "/ws")
+    monkeypatch.setenv("HIVE_IDE_SESSION_ID", "sid")
 
     def explode(_argv, **_kwargs):
-        raise OSError("no tmux here")
+        raise AssertionError("tmux must not be asked about another server's pane")
 
     monkeypatch.setattr("hive_ide.hook.subprocess.run", explode)
 
-    assert IdeHook._pane_identity_is_inherited(SOCKET) is None
+    assert IdeHook._ide_context_from_environment() == ("/ws", "sid", None)
 
 
 def test_reaching_the_top_of_the_tree_proves_absence(monkeypatch):
@@ -360,3 +438,30 @@ def test_the_parent_comes_from_the_field_after_the_comm(monkeypatch):
     )
 
     assert process_parent(99) == 4242
+
+
+def test_an_undecodable_process_name_is_an_unreadable_probe(monkeypatch):
+    """A comm field is bytes the process chose, and need not be valid UTF-8.
+
+    `read_text` decodes the WHOLE stat record before the split gets anywhere near
+    the numeric fields, so a process named with invalid UTF-8 raised out of a
+    read-only reader. In the hook that exception is swallowed and the event
+    silently loses its status write, which is the worst of both: no refusal, no
+    record, no error.
+    """
+    from hive_ide import pane_lease
+
+    class _Undecodable:
+        def read_text(self, *args, **kwargs):
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(pane_lease, "Path", lambda _path: _Undecodable())
+
+    assert pane_lease._proc_stat(99) is None
+    # And the reader above it answers "cannot tell" rather than raising.
+    monkeypatch.setattr(
+        pane_lease.subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", ""),
+    )
+    assert pane_lease.process_parent(99) is None

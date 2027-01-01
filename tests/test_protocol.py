@@ -1842,24 +1842,20 @@ def test_hook_adopts_visible_tmux_pane_when_ide_env_is_missing(tmp_path, monkeyp
     monkeypatch.setenv("TMUX_PANE", "%7")
 
     def fake_run(argv, **kwargs):
-        # Two queries now: the tagged window option that names the session, and
-        # the pane's own pid, which says whether this process is really running
-        # in that pane or merely inherited its id. Here it IS the pane, which is
-        # what "adopts the visible pane" means, so the pid answers as an ancestor
-        # of this process — itself.
-        if "#{pane_pid}" in argv:
-            assert argv == ["tmux", "display-message", "-p", "-t", "%7", "#{pane_pid}"]
-            return subprocess.CompletedProcess(argv, 0, f"{os.getpid()}\n", "")
+        # The one query now carries a third field, the pane's own pid, which says
+        # whether this process really runs in that pane or merely inherited its
+        # id. Here it IS the pane — that is what "adopts the visible pane" means —
+        # so the pid answers as an ancestor of this process: itself.
         assert argv == [
             "tmux",
             "display-message",
             "-p",
             "-t",
             "%7",
-            "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}",
+            "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}\t#{pane_pid}",
         ]
         return subprocess.CompletedProcess(
-            argv, 0, f"{store.workspace_key}\t{record['id']}\n", ""
+            argv, 0, f"{store.workspace_key}\t{record['id']}\t{os.getpid()}\n", ""
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)

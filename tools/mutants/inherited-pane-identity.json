@@ -1,7 +1,24 @@
 {
   "gate": "tests/test_inherited_pane_identity.py",
   "note": "A hook wearing an inherited pane identity must not claim a conversation, and must still route an owned one. Each mutant is a way the check could look present and either cover nothing or refuse too much.",
-  "retired": [],
+  "retired": [
+    {
+      "name": "the-probe-is-asked-on-a-relayed-hop",
+      "reason": "The probe is no longer asked per-claim at all. The verdict is taken once, in the identity query, and carried across the relay as --identity-inherited; the relayed hop's own ancestry is never consulted. Replaced by the-relay-drops-the-verdict. 2027-01-01."
+    },
+    {
+      "name": "an-unwalkable-tree-reads-as-inherited",
+      "reason": "Kept as live coverage under the same name below; the old anchor text moved into _inherited_verdict. 2027-01-01."
+    },
+    {
+      "name": "a-tmux-that-refused-is-believed",
+      "reason": "The separate tmux call it guarded is gone - the pane pid now rides the existing identity query, whose returncode check already stood. 2027-01-01."
+    },
+    {
+      "name": "a-missing-pane-id-is-probed-anyway",
+      "reason": "Same: there is no second lookup to make without a pane id, because the pid arrives as a field of the query that already required one. 2027-01-01."
+    }
+  ],
   "mutants": [
     {
       "name": "the-inherited-verdict-is-ignored",
@@ -16,34 +33,6 @@
       "old": "        if inherited:\n            # Nobody owns this conversation",
       "new": "        if inherited is not None:\n            # Nobody owns this conversation",
       "why": "Unknown is not a verdict. Refusing when the pane simply cannot be checked drops every event from a relayed hop, a test and a one-off invocation."
-    },
-    {
-      "name": "the-probe-is-asked-on-a-relayed-hop",
-      "file": "hive_ide/hook.py",
-      "old": "        inherited = (\n            None\n            if relayed\n            else IdeHook._pane_identity_is_inherited(",
-      "new": "        inherited = (\n            IdeHook._pane_identity_is_inherited(\n                os.environ.get(IdeHook.ENV_TMUX_SOCKET)\n            )\n            if True\n            else IdeHook._pane_identity_is_inherited(",
-      "why": "A relayed hop runs under `tmux run-shell` on the IDE server, so the only pane it can see is the server's: asking would call every relayed write inherited."
-    },
-    {
-      "name": "an-unwalkable-tree-reads-as-inherited",
-      "file": "hive_ide/hook.py",
-      "old": "        ours = process_is_ancestor(pane_pid, os.getpid())\n        return None if ours is None else not ours",
-      "new": "        ours = process_is_ancestor(pane_pid, os.getpid())\n        return not ours",
-      "why": "`not None` is True, so an ancestry that could not be read would be reported as a foreign pane rather than as no answer."
-    },
-    {
-      "name": "a-tmux-that-refused-is-believed",
-      "file": "hive_ide/hook.py",
-      "old": "        if result.returncode != 0:\n            return None\n        try:\n            pane_pid = int(result.stdout.strip())",
-      "new": "        try:\n            pane_pid = int(result.stdout.strip())",
-      "why": "A failed `display-message` still has stdout; reading a pid out of a refused command invents a pane to compare against."
-    },
-    {
-      "name": "a-missing-pane-id-is-probed-anyway",
-      "file": "hive_ide/hook.py",
-      "old": "        pane = os.environ.get(\"TMUX_PANE\")\n        if not pane:\n            return None",
-      "new": "        pane = os.environ.get(\"TMUX_PANE\")\n        if not pane:\n            pane = \"%0\"",
-      "why": "With no pane id there is nothing to compare; substituting one asks tmux about an unrelated pane and answers from it."
     },
     {
       "name": "reaching-the-top-proves-presence",
@@ -93,6 +82,48 @@
       "old": "    if result.returncode != 0:\n        return None\n    reported = result.stdout.strip()",
       "new": "    reported = result.stdout.strip()",
       "why": "`ps` on a pid that has gone exits non-zero; parsing its output anyway reads a parent for a process that is not there."
+    },
+    {
+      "name": "the-relay-drops-the-verdict",
+      "file": "hive_ide/hook.py",
+      "old": "                        *([\"--identity-inherited\"] if inherited else []),",
+      "new": "                        *([] if inherited else []),",
+      "why": "An agent pane has the socket marker set, so the originating hop relays and returns before a claim is considered; if the verdict does not cross the relay the check is dead code in the one configuration it exists for."
+    },
+    {
+      "name": "the-relayed-hop-ignores-the-flag",
+      "file": "hive_ide/hook.py",
+      "old": "                inherited = parsed.identity_inherited or None",
+      "new": "                inherited = None",
+      "why": "The hop that performs the write is the relayed one; discarding the flag there loses the only verdict it can have."
+    },
+    {
+      "name": "an-unwalkable-tree-reads-as-inherited",
+      "file": "hive_ide/hook.py",
+      "old": "        ours = process_is_ancestor(observed, os.getpid())\n        return None if ours is None else not ours",
+      "new": "        ours = process_is_ancestor(observed, os.getpid())\n        return not ours",
+      "why": "`not None` is True, so an ancestry that could not be read would report a foreign pane rather than no answer."
+    },
+    {
+      "name": "a-pane-pid-tmux-did-not-give-is-parsed",
+      "file": "hive_ide/hook.py",
+      "old": "        try:\n            observed = int(pane_pid.strip())\n        except (AttributeError, ValueError):\n            return None",
+      "new": "        observed = int(pane_pid.strip())",
+      "why": "An empty or non-numeric field must answer unknown, not raise out of a hook that swallows exceptions and so silently costs the event its status write."
+    },
+    {
+      "name": "a-two-field-answer-is-read-as-three",
+      "file": "hive_ide/hook.py",
+      "old": "                if len(fields) > 2:\n                    inherited = IdeHook._inherited_verdict(fields[2])",
+      "new": "                inherited = IdeHook._inherited_verdict(fields[2])",
+      "why": "A tmux that answers only the two window options would raise IndexError inside the hook, which fails open and drops the event."
+    },
+    {
+      "name": "an-undecodable-process-name-escapes",
+      "file": "hive_ide/pane_lease.py",
+      "old": "    except (OSError, IndexError, UnicodeDecodeError):",
+      "new": "    except (OSError, IndexError):",
+      "why": "A comm field is bytes the process chose and need not be valid UTF-8; read_text decodes the whole record, so an undecodable name raises out of a read-only probe."
     }
   ]
 }

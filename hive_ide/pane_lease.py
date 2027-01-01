@@ -47,7 +47,12 @@ def _proc_stat(pid: int | None) -> list[str] | None:
     """
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
+    except (OSError, IndexError, UnicodeDecodeError):
+        # The comm is bytes the process chose, so it need not be valid UTF-8, and
+        # `read_text` decodes the WHOLE record before the split gets near the
+        # numbers. An undecodable name is an unreadable probe like any other -
+        # never an exception thrown out of a read-only reader, which in the hook
+        # is swallowed and silently costs the event its status write.
         return None
 
 
