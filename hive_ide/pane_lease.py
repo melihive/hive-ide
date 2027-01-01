@@ -47,7 +47,12 @@ def _proc_stat(pid: int | None) -> list[str] | None:
     """
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
+    except (OSError, IndexError, UnicodeDecodeError):
+        # The comm is bytes the process chose, so it need not be valid UTF-8, and
+        # `read_text` decodes the WHOLE record before the split gets near the
+        # numbers. An undecodable name is an unreadable probe like any other -
+        # never an exception thrown out of a read-only reader, which in the hook
+        # is swallowed and silently costs the event its status write.
         return None
 
 
@@ -154,6 +159,73 @@ def process_start(pid: int | None) -> str | None:
             return None
     reported = _ps_process(pid)
     return reported[1] if reported else None
+
+
+def process_parent(pid: int | None) -> int | None:
+    """The parent of `pid`, or None when it cannot be read.
+
+    Same two readings as the liveness probes above, for the same reason: procfs
+    where there is one, `ps` where there is not. `ppid` is the fourth field of
+    `/proc/<pid>/stat`, which is index 1 once the parenthesized comm has been
+    split off.
+
+    None is "cannot read", never "has no parent". A walk up the tree must treat
+    it as the end of what it can see and draw no conclusion from stopping there -
+    an unreadable parent is exactly the case where claiming to know the ancestry
+    would be a guess.
+    """
+    stat = _proc_stat(pid)
+    if stat is not None:
+        try:
+            return int(stat[1])
+        except (IndexError, ValueError):
+            return None
+    try:
+        result = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    reported = result.stdout.strip()
+    try:
+        return int(reported)
+    except ValueError:
+        return None
+
+
+def process_is_ancestor(candidate: int | None, descendant: int | None) -> bool | None:
+    """Does `candidate` appear among `descendant`'s ancestors?
+
+    True proven, False proven absent after reaching the top of the tree, None when
+    the walk could not be completed - an unreadable parent, or a chain longer than
+    any real one, which means something is wrong with what is being read rather
+    than that the answer is no.
+    """
+    if not candidate or not descendant:
+        return None
+    current: int | None = descendant
+    # A process tree is tens deep, not hundreds. The bound is here so a reading
+    # that somehow cycles ends as "cannot tell" instead of spinning.
+    for _hop in range(64):
+        if current is None:
+            # An unreadable parent ends what can be SEEN, not the tree. Saying
+            # "not an ancestor" here would be a guess about the part above it.
+            return None
+        if current == candidate:
+            return True
+        if current <= 1:
+            # The top, reached and read the whole way: proven absent. Checked
+            # after the match, because pid 1 is a legitimate candidate and is
+            # every process's ancestor.
+            return False
+        current = process_parent(current)
+    return None
 
 
 def remain_on_exit_restore_args(pane: str, previous: dict) -> list[str]:

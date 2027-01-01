@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from .agents import AgentResumeState
+from .pane_lease import process_is_ancestor
 from .config import configured_registry, load_config
 from .conversation import ConversationGuard
 from .paths import config_path
@@ -101,7 +102,38 @@ class IdeHook:
         return bool(socket_path) and os.path.basename(socket_path) == socket
 
     @staticmethod
-    def _ide_context_from_environment(*, relayed: bool = False) -> tuple[str | None, str | None]:
+    def _inherited_verdict(pane_pid: str) -> bool | None:
+        """Is this process wearing a `TMUX_PANE` it did not get by running in it?
+
+        `HIVE_IDE_*` and `TMUX_PANE` are exported into an agent pane and inherited
+        by everything started there — including a process that OUTLIVES the turn
+        that started it and then serves other panes. `claude daemon run --origin
+        transient`, spawned once from one agent pane, hosts conversations for
+        others; every hook fired under it arrives wearing the spawning pane's
+        identity, and because that identity includes `TMUX_PANE` on the marker's
+        own server, the window-option lookup CONFIRMS the wrong session instead of
+        correcting it. Both defences agree, and both are wrong.
+
+        The pane itself is the discriminator: a hook really running in that pane is
+        a descendant of the pane's process. One that is not has the pane id only
+        because something handed it down.
+
+        True inherited, False genuinely ours, None cannot tell — no pane id, a tmux
+        that will not answer, or a process tree that could not be walked. None is
+        never "inherited": it is the case for relayed hops and tests, where the
+        previous behaviour has to stand.
+        """
+        try:
+            observed = int(pane_pid.strip())
+        except (AttributeError, ValueError):
+            return None
+        ours = process_is_ancestor(observed, os.getpid())
+        return None if ours is None else not ours
+
+    @staticmethod
+    def _ide_context_from_environment(
+        *, relayed: bool = False
+    ) -> tuple[str | None, str | None, bool | None]:
         """Resolve the IDE workspace/session for a hook event.
 
         New agent panes inherit explicit `HIVE_IDE_*` variables from the frame, but
@@ -122,11 +154,12 @@ class IdeHook:
         workspace = os.environ.get(IdeHook.ENV_WORKSPACE)
         session_id = os.environ.get(IdeHook.ENV_SESSION_ID)
         if relayed:
-            return workspace, session_id
+            return workspace, session_id, None
         pane = os.environ.get("TMUX_PANE")
         socket = os.environ.get(IdeHook.ENV_TMUX_SOCKET)
         if workspace and session_id and not socket:
-            return workspace, session_id
+            return workspace, session_id, None
+        inherited: bool | None = None
         if pane and (not socket or IdeHook._tmux_server_matches_marker(socket)):
             try:
                 result = subprocess.run(
@@ -137,7 +170,8 @@ class IdeHook:
                         "-p",
                         "-t",
                         pane,
-                        "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}",
+                        "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}"
+                    "\t#{pane_pid}",
                     ],
                     capture_output=True,
                     text=True,
@@ -146,14 +180,22 @@ class IdeHook:
             except (OSError, subprocess.SubprocessError):
                 result = None
             if result is not None and result.returncode == 0:
-                observed_workspace, _, observed_session_id = (
-                    result.stdout.strip().partition("\t")
-                )
+                fields = result.stdout.strip().split("\t")
+                observed_workspace = fields[0] if fields else ""
+                observed_session_id = fields[1] if len(fields) > 1 else ""
+                # Asked in the SAME round-trip as the window options, so telling a
+                # pane we are really in from one whose id we only inherited costs
+                # no extra tmux call on a hook that must not slow the agent down.
+                # The server-match check above covers it too: a pane id from
+                # another server names a real-but-unrelated pane here, whose pid
+                # is nobody's ancestor and would read as inherited.
+                if len(fields) > 2:
+                    inherited = IdeHook._inherited_verdict(fields[2])
                 if observed_workspace and observed_session_id:
-                    return observed_workspace, observed_session_id
+                    return observed_workspace, observed_session_id, inherited
                 workspace = workspace or observed_workspace or None
                 session_id = session_id or observed_session_id or None
-        return workspace, session_id
+        return workspace, session_id, inherited
 
     @staticmethod
     def main(argv: list[str] | None = None) -> int:
@@ -174,11 +216,21 @@ class IdeHook:
             action.add_argument("--subagent", choices=("start", "stop"))
             parser.add_argument("--driver", required=True)
             parser.add_argument("--relayed", action="store_true")
+            # Set by `_relay` on the originating hop. The receiving hop cannot
+            # work the answer out for itself: it runs on the IDE tmux server, not
+            # in the pane, so its own ancestry says nothing about the event's.
+            parser.add_argument("--identity-inherited", action="store_true")
             parser.add_argument("payload", nargs="?")
             parsed = parser.parse_args(args)
-            workspace, session_id = IdeHook._ide_context_from_environment(
-                relayed=parsed.relayed
+            workspace, session_id, inherited = (
+                IdeHook._ide_context_from_environment(relayed=parsed.relayed)
             )
+            if parsed.relayed:
+                # The originating hop took the verdict where ancestry could still
+                # be read and passed it down; this hop runs under `tmux run-shell`
+                # on the IDE server, where the only pane it can see is the
+                # server's own.
+                inherited = parsed.identity_inherited or None
             if not workspace or not session_id:
                 return 0
             payload = {}
@@ -186,7 +238,9 @@ class IdeHook:
                 payload_args = [parsed.payload] if parsed.payload else []
                 payload = IdeHook._payload(payload_args)
             if not parsed.relayed and os.environ.get(IdeHook.ENV_TMUX_SOCKET):
-                if IdeHook._relay(parsed, workspace, session_id, payload):
+                if IdeHook._relay(
+                    parsed, workspace, session_id, payload, inherited=inherited
+                ):
                     return 0
             store = StateStore(parsed.state_home, workspace)
             with store.mutation_lock():
@@ -241,7 +295,12 @@ class IdeHook:
                 status["subagents"] = {"running": subagents_running}
                 status["subagents_running"] = subagents_running
             store, session_id, refused = IdeHook._retarget_by_conversation(
-                store, parsed, session_id, reference, driver
+                store,
+                parsed,
+                session_id,
+                reference,
+                driver,
+                inherited=inherited,
             )
             if refused:
                 return 0
@@ -316,6 +375,7 @@ class IdeHook:
         session_id: str,
         reference: str | None,
         driver: Any,
+        inherited: bool | None = None,
     ) -> tuple[StateStore, str, bool]:
         """Trust the conversation over the environment it arrived in.
 
@@ -355,6 +415,13 @@ class IdeHook:
             if owner_workspace != store.workspace_key:
                 store = StateStore(parsed.state_home, owner_workspace)
             return store, str(owner["id"]), False
+        if inherited:
+            # Nobody owns this conversation, and the only thing naming a session
+            # for it is an identity this process was HANDED rather than observed.
+            # Claiming on that is how one pane's session collects another's
+            # chats. An owned conversation was already routed above, so what is
+            # refused here is a claim, never an established session's activity.
+            return store, session_id, True
         probe = getattr(driver, "conversation_origin", None)
         origin = probe(reference) if callable(probe) else None
         if not origin:
@@ -455,6 +522,8 @@ class IdeHook:
         workspace: str,
         session_id: str,
         payload: dict,
+        *,
+        inherited: bool | None = None,
     ) -> bool:
         """Ask the IDE tmux server to perform the write outside the agent sandbox."""
         socket = os.environ.get(IdeHook.ENV_TMUX_SOCKET)
@@ -489,6 +558,7 @@ class IdeHook:
                         "--driver",
                         parsed.driver,
                         "--relayed",
+                        *(["--identity-inherited"] if inherited else []),
                         json.dumps(payload, separators=(",", ":")),
                     ],
                     python=sys.executable,

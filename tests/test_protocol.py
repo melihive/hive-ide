@@ -783,7 +783,7 @@ def test_cli_current_plan_is_quiet_on_success(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Frame, "windows", lambda _self: {})
     focus_values = []
 
-    def fake_current_plan(_self, session, focus=False, force=False):
+    def fake_current_plan(_self, session, focus=False, force=False, editor=True):
         focus_values.append(focus)
         return {
             "session_id": session["id"],
@@ -836,7 +836,7 @@ def test_cli_current_plan_repairs_missing_working_dir_before_open(
     monkeypatch.setattr(Frame, "ensure", lambda _self, _record, **_kw: False)
     monkeypatch.setattr(Frame, "windows", lambda _self: {})
 
-    def fake_current_plan(_self, session, focus=False, force=False):
+    def fake_current_plan(_self, session, focus=False, force=False, editor=True):
         opened.append(session["working_dir"])
         return {"session_id": session["id"], "opened": "plan-pane"}
 
@@ -1842,16 +1842,20 @@ def test_hook_adopts_visible_tmux_pane_when_ide_env_is_missing(tmp_path, monkeyp
     monkeypatch.setenv("TMUX_PANE", "%7")
 
     def fake_run(argv, **kwargs):
+        # The one query now carries a third field, the pane's own pid, which says
+        # whether this process really runs in that pane or merely inherited its
+        # id. Here it IS the pane — that is what "adopts the visible pane" means —
+        # so the pid answers as an ancestor of this process: itself.
         assert argv == [
             "tmux",
             "display-message",
             "-p",
             "-t",
             "%7",
-            "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}",
+            "#{@hive_ide_workspace_key}\t#{@hive_ide_session_id}\t#{pane_pid}",
         ]
         return subprocess.CompletedProcess(
-            argv, 0, f"{store.workspace_key}\t{record['id']}\n", ""
+            argv, 0, f"{store.workspace_key}\t{record['id']}\t{os.getpid()}\n", ""
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)

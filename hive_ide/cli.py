@@ -742,8 +742,9 @@ def cmd_current_plan(args: argparse.Namespace) -> dict[str, Any]:
     _, config = _context(args)
     frame = Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args))
     force = getattr(args, "force", False)
+    editor = not getattr(args, "no_editor", False)
     if args.focus and LeaseStore(store).live(record["id"]) and not force:
-        return frame.current_plan(record, focus=True)
+        return frame.current_plan(record, focus=True, editor=editor)
     PaneLeases(frame).check(record["id"], force=force)
     repair = SessionRepair(
         store, frame, registry=configured_registry(config)
@@ -753,7 +754,7 @@ def cmd_current_plan(args: argparse.Namespace) -> dict[str, Any]:
             "; ".join(repair["errors"]) or "The current session needs repair."
         )
     record = store.find_session(record["id"]) or record
-    return frame.current_plan(record, focus=args.focus, force=force)
+    return frame.current_plan(record, focus=args.focus, force=force, editor=editor)
 
 
 def cmd_scratchpad(args: argparse.Namespace) -> dict[str, Any]:
@@ -946,7 +947,20 @@ def cmd_plan_set(args: argparse.Namespace) -> dict[str, Any]:
     if deferred is not None:
         return dict(record, pane_refresh_deferred=deferred)
     if record["plan"]["path"] != previous_path:
-        Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)).refresh_plan_pane(record)
+        # The refusal is part of the answer. `refresh_plan_pane` returns False
+        # when there is no plan pane to refresh, when the caller's own location
+        # could not be settled, or when the respawn itself failed - and dropping
+        # it reported a link whose pane still shows the old plan as a plain
+        # success. `relink` is the caller that made this visible: it sets the
+        # link, gets a clean record back, and tells the user the pane is on the
+        # new plan while the pane says "No plan linked".
+        refreshed = Frame(
+            store,
+            socket=_socket(store, args.tmux_socket),
+            config_file=_config_file(args),
+        ).refresh_plan_pane(record)
+        if not refreshed:
+            return dict(record, pane_refresh_refused=True)
     return record
 
 
@@ -2423,6 +2437,14 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Revoke a live pane lease before replacing its content, and rebuild"
             " an already-open viewer instead of steering it."
+        ),
+    )
+    current_plan.add_argument(
+        "--no-editor", action="store_true",
+        help=(
+            "Never fall back to a blocking editor in this terminal. For a caller"
+            " that cannot be blocked: without a plan pane the command reports"
+            " `editor_refused` instead of opening one."
         ),
     )
     current_plan.set_defaults(handler=cmd_current_plan)

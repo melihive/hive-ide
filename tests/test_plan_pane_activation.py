@@ -130,12 +130,12 @@ def test_a_server_already_on_this_build_is_left_alone():
 
 
 def test_a_stale_steer_says_how_to_pick_up_the_new_flags():
-    said = Frame._plan_steer_say(Path("/p.md"), stale=True)
+    said = Frame._plan_steer_say(Path("/p.md"), stale=True, launched_on=True)
     assert "/p.md" in said and "--force" in said
 
 
 def test_a_current_steer_says_what_it_did_without_the_reopen_hint():
-    said = Frame._plan_steer_say(Path("/p.md"), stale=False)
+    said = Frame._plan_steer_say(Path("/p.md"), stale=False, launched_on=True)
     assert "/p.md" in said and "--force" not in said
 
 
@@ -189,7 +189,7 @@ class Pane(Frame):
     being right is worth nothing if the branch that consumes it still steers.
     """
 
-    def __init__(self, monkeypatch, *, verdict, stale):
+    def __init__(self, monkeypatch, *, verdict, stale, holds=True):
         from hive_ide import pane_lease
 
         self.store, self.calls, self.steers, self.bound = _Store(), [], [], 0
@@ -200,6 +200,9 @@ class Pane(Frame):
         monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: verdict)
         monkeypatch.setattr(Frame, "_pane_has_micro", lambda self, pane: True)
         monkeypatch.setattr(Frame, "_plan_viewer_is_stale", lambda self, pane: stale)
+        monkeypatch.setattr(
+            Frame, "_plan_viewer_launched_on", lambda self, pane, path: holds
+        )
         monkeypatch.setattr(Frame, "safe_working_dir", lambda self, record: "/tmp")
         monkeypatch.setattr(Frame, "_environment", lambda self, record, role, **kw: [])
         monkeypatch.setattr(Frame, "_plan_command", lambda self, record, line=None: ":")
@@ -300,12 +303,22 @@ def test_the_cli_forwards_force_to_the_viewer(monkeypatch):
     )
     monkeypatch.setattr(
         cli.Frame, "current_plan",
-        lambda self, record, focus=False, force=False: seen.update(force=force) or {},
+        lambda self, record, focus=False, force=False, editor=True: seen.update(
+            force=force, editor=editor
+        )
+        or {},
     )
     monkeypatch.setattr(cli, "_socket", lambda store, socket: "sock")
 
     args = argparse.Namespace(
-        session_id=None, tmux_socket=None, focus=False, force=True
+        session_id=None, tmux_socket=None, focus=False, force=True, no_editor=False
     )
     cli.cmd_current_plan(args)
-    assert seen == {"force": True}
+    assert seen == {"force": True, "editor": True}
+
+    # `--no-editor` has to reach the frame too, or the refusal it exists for can
+    # never happen: a caller that cannot be blocked asks for it on the command
+    # line and the fallback is decided deep inside `current_plan`.
+    args.no_editor = True
+    cli.cmd_current_plan(args)
+    assert seen == {"force": True, "editor": False}
