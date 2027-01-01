@@ -323,16 +323,8 @@ class CommandDriver:
 
         Used to tell a misattributed event from a real one. None is not evidence
         of anything — a caller must treat it as "cannot check", never as "foreign".
-
-        Answered for claude as well as codex since 4.1.5. It used to answer only
-        codex, so the hook's refusal of a conversation recorded outside the named
-        session's roots was dead code on the driver almost every session runs:
-        every claude event reached "origin unknown, leave it alone", which is the
-        branch that CLAIMS. The guard read as present and covered nothing.
         """
         try:
-            if self.conversation_probe == "claude":
-                return ConversationProbe.claude_origin(reference)
             if self.conversation_probe == "codex":
                 return ConversationProbe.codex_origin(reference)
         except OSError:
@@ -448,64 +440,6 @@ class ConversationProbe:
         if blind:
             return ConversationStatus(ConversationState.UNKNOWN, detail=ConversationProbe.BLIND)
         return ConversationStatus(ConversationState.GONE)
-
-    #: How far into a claude transcript `claude_origin` reads. Claude does not
-    #: put `cwd` on the first record — the transcript opens with bookkeeping (a
-    #: custom title, a prompt summary) that carries no directory at all, 17
-    #: records of it in the conversation that prompted this probe — so the head
-    #: is SCANNED rather than the first line read. Bounded because a transcript
-    #: reaches tens of MB, and because an origin is only ever worth a cheap look:
-    #: None already means "cannot check", so reading less can never be wrong,
-    #: only less useful.
-    CLAUDE_HEAD_BYTES = 256 * 1024
-
-    @staticmethod
-    def claude_origin(reference: str) -> str | None:
-        """The working directory a claude conversation was STARTED in, or None.
-
-        Claude records `cwd` on its own records, so the FIRST one that carries a
-        directory is where the conversation began; later records can name another,
-        because resuming a conversation elsewhere appends to the same transcript.
-        That is why this takes the first and stops.
-
-        None is "cannot check", never "foreign" — an unreadable transcript, one
-        held only under a project directory this user cannot open, and one whose
-        head is all bookkeeping all answer None, and the caller must leave such an
-        event alone.
-        """
-        if not ConversationProbe.UUID_RE.fullmatch(reference):
-            return None
-        root = ConversationProbe.claude_root()
-        if not root.is_dir():
-            return None
-        projects, _blind = ConversationProbe._subdirectories(root)
-        for project in projects:
-            # Opened by exact name, like `claude()`: a project directory that
-            # allows access by name while denying a listing still answers.
-            try:
-                with (project / f"{reference}.jsonl").open("rb") as handle:
-                    data = handle.read(ConversationProbe.CLAUDE_HEAD_BYTES)
-            except OSError:
-                continue
-            # A bounded read ends mid-record, and that tail needs no guard of its
-            # own: a truncated JSON object is missing its closing brace, so
-            # `json.loads` below rejects it. Dropping the last line as well was
-            # written here first and the mutation gate reported it unobservable —
-            # correctly, and it would have discarded a whole record whenever the
-            # bound happened to land on a newline.
-            for line in data.split(b"\n"):
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                cwd = record.get("cwd")
-                if isinstance(cwd, str) and cwd:
-                    return cwd
-        return None
 
     @staticmethod
     def codex_root() -> Path:
