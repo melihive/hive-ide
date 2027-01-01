@@ -845,6 +845,31 @@ class Frame:
             # `$TMUX` is required here, not just the marker. The marker is an
             # ordinary environment variable that a process can inherit from
             # somewhere else, so marker-only evidence stays unknown.
+            #
+            # The premise is tmux's OWN export, and a process can lose it: a
+            # shell in the agent pane that unsets `$TMUX_PANE` while keeping
+            # `$TMUX` reads exactly like a popup here, and this `False` is the
+            # verdict that lets a helper respawn the pane that shell is sitting
+            # in. So the kernel decides, and the environment's inference is not
+            # used at all: a popup, a `run-shell` and a hook are all placed
+            # ELSEWHERE by the same reading, which keeps their `False` - what is
+            # removed is the firm refusal about the caller's own pane, and the
+            # one it returned when the probe simply could not be read (review
+            # reproduced a job on pipes inside the pane whose ancestry walk hit
+            # the hop limit and got `False` about its own pane).
+            #
+            # A popup, a `run-shell` and a hook keep their `False`: the
+            # readings place them in no pane of this server, and tmux's own
+            # export is what turns that into a verdict. What defers now is the
+            # one shape where that inference is unsafe AND actionable - the panes
+            # listed, so the server is alive and a pane can be replaced, but the
+            # process table would not read, so a job on pipes inside the pane
+            # that lost `$TMUX_PANE` cannot be told from a popup.
+            verdict, listed, walked = self._caller_pane_reading(pane_id)
+            if verdict is not None:
+                return verdict
+            if listed and not walked:
+                return None
             return False
         if server is True and not pane:
             # The environment could not settle this, but the kernel may. A caller
@@ -865,7 +890,29 @@ class Frame:
             #     misreporting and the kernel reading cannot say which.
             # Both cases have tests that predate this and assert deferral; the
             # fix does not get to overrule them by being newer.
-            return False if self.caller_in_no_pane() is True else None
+            # Being in one pane is proof of not being in a different one, which
+            # `caller_in_no_pane` cannot express: it answers False for "in SOME
+            # pane", and that collapsed to unknown here - the reported
+            # `pane_not_settled`, where a shell in the agent pane could not get a
+            # verdict about the PLAN pane and the refresh was refused.
+            verdict, listed, walked = self._caller_pane_reading(pane_id)
+            if verdict is not None:
+                return verdict
+            # Unknown here is NOT handed on to `caller_in_no_pane`. That reading
+            # takes its own listing and its own `ps`, and a transient failure in
+            # the first pair followed by a success in the second can reach the
+            # environment vote and answer True - a `False` verdict, licensing a
+            # respawn, built on evidence this function already failed to read
+            # (review). `caller_pane_verdict` returns an answer whenever the
+            # readings worked, including the match-nothing case, so what is left
+            # here is only the unreadable one.
+            if listed and walked:
+                # Read, and matched nothing. That is the shape `caller_in_no_pane`
+                # is careful about and has a documented verdict for: a deferral
+                # nobody can clear is a stalemate, and on 2026-11-22 it left a
+                # window unrepairable from every terminal on the machine.
+                return False if self.caller_in_no_pane() is True else None
+            return None
         if server is None or not pane:
             return None
         if pane != pane_id:
@@ -1047,6 +1094,105 @@ class Frame:
         """
         return self._pane_membership()[0]
 
+    def caller_pane_verdict(self, pane_id: str) -> bool | None:
+        """Does the KERNEL place the caller in this pane, or provably elsewhere?
+
+        The verdict alone; `_caller_pane_reading` carries the second fact a
+        caller may need, which is whether the readings happened at all.
+
+        `caller_outside_panes` answers whether the caller is in any pane at all.
+        This answers the question the guard actually asks, which that one cannot
+        express: being in ONE pane is proof of not being in a DIFFERENT one. A
+        shell in the agent pane asking about the plan pane got no verdict at all
+        before, so refreshing the plan pane from it was refused.
+
+        Every reading is one the kernel owns and a process cannot inherit
+        wrongly - a pane's own process among the caller's ancestors, a pane's
+        terminal on the caller's own descriptors, or a pane's terminal as the
+        nearest controlling terminal in the ancestry - the same three
+        `caller_in_pane` accepts for one pane.
+
+        **A positive match is believed on its own; an EXCLUSION is not.** `True`
+        needs only one reading to hit. `False` is the verdict that licenses
+        killing a pane, so it additionally needs the reading about THIS pane to
+        have been complete: its row present and explicitly live, and every one
+        of our own descriptors examined. Review found both gaps - a pane kept by
+        `remain-on-exit` reports a tty the kernel may have re-issued, and the
+        macOS descriptor scan is bounded, so a caller holding this pane's
+        terminal on a descriptor past the bound would read as elsewhere and have
+        its own pane respawned.
+
+        `None` whenever the panes would not list or the process table would not
+        read: nothing observed, nothing concluded.
+        """
+        return self._caller_pane_reading(pane_id)[0]
+
+    def _caller_pane_reading(
+        self, pane_id: str
+    ) -> tuple[bool | None, bool, bool]:
+        """`(caller_pane_verdict, were the panes listed, was the tree walked)`.
+
+        A `None` verdict has three different meanings to a caller deciding
+        whether the environment may still speak, and they are not
+        interchangeable:
+
+        - the panes would not list: there is no server to read, and nothing on
+          it to destroy either, so tmux's own export can still be reasoned from;
+        - the panes listed but the process table would not read: this is the
+          dangerous one. A job on pipes INSIDE a pane, which lost `$TMUX_PANE`
+          and whose ancestry walk failed, is indistinguishable from a popup here
+          - and the server is alive, so the `False` that inference produces is
+          one a helper can act on. Review reproduced exactly that;
+        - everything was read and matched nothing: the shape `caller_in_no_pane`
+          has a documented verdict for.
+        """
+        listing = self.tmux(
+            [
+                "list-panes",
+                "-a",
+                "-F",
+                "#{pane_id}\t#{pane_dead}\t#{pane_pid}\t#{pane_tty}",
+            ]
+        )
+        if listing.returncode != 0:
+            return None, False, False
+        ancestry = self.caller_ancestry()
+        if ancestry is None:
+            return None, True, False
+        pids, tty = ancestry
+        held, descriptors_complete = self._own_ttys_with_completeness()
+        nearest = self._tty_names(tty) if tty is not None else set()
+        elsewhere = False
+        target_readable = False
+        for line in listing.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) != 4:
+                continue
+            row_id, dead, pane_pid, pane_tty = (field.strip() for field in fields)
+            if not row_id:
+                continue
+            # An EXPLICIT live flag, as `caller_in_pane` requires of the same
+            # fields: a pane kept after its process exited reports a tty tmux has
+            # closed and the kernel may have re-issued, so a caller that happens
+            # to hold that terminal now would match a pane it has never been in.
+            if dead != "0":
+                continue
+            pane_ttys = self._tty_names(pane_tty)
+            in_this_row = bool(
+                (pane_pid.isdigit() and int(pane_pid) in pids)
+                or (pane_ttys and (held & pane_ttys))
+                or (pane_ttys and (nearest & pane_ttys))
+            )
+            if row_id == pane_id:
+                if in_this_row:
+                    return True, True, True
+                target_readable = True
+            elif in_this_row:
+                elsewhere = True
+        if elsewhere and target_readable and descriptors_complete:
+            return False, True, True
+        return None, True, True
+
     def _pane_membership(self) -> tuple[bool | None, bool]:
         """`(caller_outside_panes verdict, was the evidence readable at all)`.
 
@@ -1115,9 +1261,22 @@ class Frame:
         descriptor is a cheap `OSError`, and it needs no `/proc`, so the scan
         stays portable to macOS.
         """
+        return self._own_ttys_with_completeness()[0]
+
+    def _own_ttys_with_completeness(self) -> tuple[set[str], bool]:
+        """`(_own_tty_names, was every descriptor examined)`.
+
+        The bound matters to a caller that wants to RULE OUT a pane: a terminal
+        held above it reads as not held, and "I do not hold this pane's tty" is
+        half of "I am not in it". On Linux the list is complete; on macOS it is
+        a bounded scan, and a verdict that needs completeness must defer there
+        rather than exclude a pane on a reading that could have missed it.
+        """
+        complete = True
         try:
             descriptors = [int(name) for name in os.listdir("/proc/self/fd")]
         except (OSError, ValueError):
+            complete = False
             # No `/proc` (macOS): fall back to a bounded scan. The bound is a
             # stated limit — a pane terminal held above it reads as outside —
             # and raising it costs an `lsof` dependency for a shape nothing in
@@ -1129,7 +1288,7 @@ class Frame:
                 names |= self._tty_names(os.ttyname(fd))
             except (OSError, ValueError):
                 continue
-        return names
+        return names, complete
 
     def caller_in_no_pane(self) -> bool | None:
         """Is the caller in NO pane of this server? Kernel first, environment last.
@@ -2202,6 +2361,99 @@ class Frame:
         decoded = raw.decode("utf-8", errors="replace")
         return [part for part in decoded.split("\0") if part]
 
+    def _plan_viewer_launched_on(self, pane_id: str, path: Path) -> bool | None:
+        """Was the pane's open viewer LAUNCHED on this file? Tri-state.
+
+        A steer is the only move available on a pane that already has a viewer,
+        and `set readonly true` cannot change which file is open. So after the
+        linked plan changes - a `relink`, a volume roll - the pane keeps the old
+        file while `current_plan` returns the new path. The launch argv is the
+        one place that records which file the viewer was started on.
+
+        It is NOT a reading of what is on screen, and the name says so. An editor
+        can open a second file without its argv changing, so a `True` here means
+        "started on this plan" and nothing stronger; the report and the message
+        are worded to claim only that (review). A buffer-level reading would need
+        the editor to tell us, which micro does not.
+
+        `None` when nothing could be read: no editor in the pane's tree, an
+        unreadable cmdline, a platform without `/proc`, or MORE THAN ONE process
+        matching the editor - a suspended viewer and a foreground one can sit in
+        the same pane on different files, and this traversal cannot tell which is
+        in front, so it declines to guess (review).
+        """
+        editor = self._editor_argv()
+        name = Path(editor[0]).name if editor else ""
+        if not name:
+            return None
+        pid = self.pane_pid(pane_id)
+        if pid is None:
+            return None
+        viewers = [
+            candidate
+            for candidate in self._process_tree(pid)
+            if self._process_command_name(candidate) == name
+        ]
+        if len(viewers) != 1:
+            return None
+        argv = self._process_argv(viewers[0])
+        if argv is None:
+            return None
+        # The LAST operand, which is where `_plan_command` puts the file, rather
+        # than every argument: `-readonly true` has an option value that is a
+        # perfectly good relative filename, and scanning everything was how it
+        # could be read as one (review).
+        operand = argv[-1] if len(argv) > 1 else None
+        if operand is None:
+            return False
+        return self._same_file(operand, path, cwd=self._process_cwd(viewers[0]))
+
+    @staticmethod
+    def _process_cwd(pid: int) -> Path | None:
+        """The process's working directory, or None where it cannot be read."""
+        try:
+            return Path(os.readlink(f"/proc/{pid}/cwd"))
+        except OSError:
+            return None
+
+    @staticmethod
+    def _same_file(argument: str, path: Path, *, cwd: Path | None = None) -> bool:
+        """Do an argv entry and a path name the same file?
+
+        Compared as text first, then resolved, because the argv carries whatever
+        spelling the launch used while the record may resolve through a symlink
+        (every plan under the Hive drive does). A relative operand is resolved
+        against the VIEWER's working directory, never the caller's: `hive-ide
+        plan` can be run from anywhere, and resolving `plan.md` against the
+        caller's cwd reported both wrong matches and wrong mismatches (review).
+        Without that directory a relative operand is unknown, so it answers no.
+
+        A resolution that raises is not a match rather than an error: this only
+        ever feeds a report, and `Path.resolve` raises RuntimeError rather than
+        OSError on a symlink loop, which would otherwise abort the whole command
+        for a plan that is perfectly fine (review).
+
+        Flags are not filtered out by their shape. `-readonly` and `+12` are
+        answered on their merits like any other argument, and they answer no,
+        because they do not name the plan file. A `startswith` guard here could
+        only ever turn a correct match into a miss - an argument that really did
+        name the file would be the file, whatever it starts with - and the
+        mutation gate could not observe it either way.
+        """
+        if not argument:
+            return False
+        if argument == str(path):
+            return True
+        candidate = Path(argument)
+        if not candidate.is_absolute():
+            if cwd is None:
+                return False
+            candidate = cwd / candidate
+        try:
+            return candidate.resolve() == path.resolve()
+        except (OSError, RuntimeError):
+            return False
+
     def _plan_viewer_is_stale(self, pane_id: str) -> bool:
         """True when the pane's open viewer lacks a flag this build would pass.
 
@@ -2250,8 +2502,32 @@ class Frame:
         )
 
     @staticmethod
-    def _plan_steer_say(path: Path, *, stale: bool) -> str:
-        steered = f"Steered the plan pane's open viewer to {path} (readonly)."
+    def _plan_steer_say(
+        path: Path, *, stale: bool, launched_on: bool | None = None
+    ) -> str:
+        if launched_on is False:
+            # Said first and said plainly: the viewer was started on a DIFFERENT
+            # file, and no steer can move it. Reporting the linked path as though
+            # it were on screen is how `relink` came to confirm a plan the pane
+            # was not showing.
+            return (
+                f"The plan pane's open viewer was not started on {path} — a"
+                " viewer already running cannot be sent to another file. Close"
+                " it and run `plan` again, or `plan --force`, to reopen it there."
+            )
+        if launched_on is None:
+            # The `say` is the only field the ordinary CLI prints, so an
+            # unverified file cannot be reported with the wording used for a
+            # verified one (review). True on macOS for every steer, where there
+            # is no `/proc` to read the viewer's argv from.
+            return (
+                f"Set the plan pane's open viewer to readonly. Could not read"
+                f" which file it has open, so it may not be on {path} — close it"
+                " and run `plan` again, or `plan --force`, to be sure."
+            )
+        steered = (
+            f"Steered the plan pane's open viewer, started on {path} (readonly)."
+        )
         if not stale:
             return steered
         return (
@@ -2450,6 +2726,7 @@ class Frame:
         verdict = self.pane_is_caller(pane_id) if pane_id else None
         if pane_id and verdict is not True and self._pane_has_micro(pane_id):
             stale = self._plan_viewer_is_stale(pane_id)
+            launched_on = self._plan_viewer_launched_on(pane_id, path)
             # A respawn kills the pane, so rebuilding needs BOTH an explicit
             # request and a settled "not the caller's pane". Staleness alone is
             # not enough: README documents editing from a long-lived plan pane
@@ -2479,7 +2756,13 @@ class Frame:
                     "opened": "plan-pane",
                     "action": "steered",
                     "stale_viewer": stale,
-                    "say": self._plan_steer_say(path, stale=stale),
+                    # Tri-state on purpose: False is "started on another
+                    # file", None is "could not read which", and a caller must
+                    # not treat the second as the first.
+                    "launched_on_plan": launched_on,
+                    "say": self._plan_steer_say(
+                        path, stale=stale, launched_on=launched_on
+                    ),
                 }
         if pane_id and verdict is False:
             result = self.tmux(

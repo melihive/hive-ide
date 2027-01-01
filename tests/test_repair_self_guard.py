@@ -531,13 +531,20 @@ def test_a_caller_provably_outside_every_pane_may_act_on_one(live, monkeypatch):
     assert live.frame.pane_is_caller(roles["agent"]) is False
 
 
-def test_a_caller_the_kernel_places_inside_a_pane_still_defers(live):
-    """The hazard the deferral exists for, asserted against real evidence.
+def test_a_caller_the_kernel_places_inside_a_pane_is_that_pane(live):
+    """The hazard the deferral existed for, asserted against real evidence.
 
     A process that kept the marker but lost `$TMUX` and `$TMUX_PANE` while still
     running under a pane must not act on that pane. Nothing is stubbed here: the
     ancestry really does include this pane's own process, because the check runs
     from a child of it.
+
+    This used to answer `None`, and the hazard is what mattered: every
+    destructive helper acts on an exact `False`, so deferring was as blocking as
+    an affirmative. Now the kernel names WHICH panes the caller is in, so the
+    same evidence says the thing it always supported - this IS the caller's pane
+    - and the hazard is pinned below in the form that protects it, `is not
+    False`, rather than by the particular flavour of "not False" it used to be.
     """
     roles = live.frame.role_panes(live.record["id"])
     live.identity(pane=None, marker=live.socket, tmux=None)
@@ -551,7 +558,9 @@ def test_a_caller_the_kernel_places_inside_a_pane_still_defers(live):
     try:
         Frame.caller_ancestry = lambda self, p=int(pane_pid): ([os.getpid(), p], None)
         assert live.frame.caller_outside_panes() is False
-        assert live.frame.pane_is_caller(roles["agent"]) is None
+        verdict = live.frame.pane_is_caller(roles["agent"])
+        assert verdict is not False  # the hazard: never licenses acting on it
+        assert verdict is True
     finally:
         Frame.caller_ancestry = original
 

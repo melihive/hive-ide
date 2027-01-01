@@ -130,12 +130,12 @@ def test_a_server_already_on_this_build_is_left_alone():
 
 
 def test_a_stale_steer_says_how_to_pick_up_the_new_flags():
-    said = Frame._plan_steer_say(Path("/p.md"), stale=True)
+    said = Frame._plan_steer_say(Path("/p.md"), stale=True, launched_on=True)
     assert "/p.md" in said and "--force" in said
 
 
 def test_a_current_steer_says_what_it_did_without_the_reopen_hint():
-    said = Frame._plan_steer_say(Path("/p.md"), stale=False)
+    said = Frame._plan_steer_say(Path("/p.md"), stale=False, launched_on=True)
     assert "/p.md" in said and "--force" not in said
 
 
@@ -189,7 +189,7 @@ class Pane(Frame):
     being right is worth nothing if the branch that consumes it still steers.
     """
 
-    def __init__(self, monkeypatch, *, verdict, stale):
+    def __init__(self, monkeypatch, *, verdict, stale, holds=True):
         from hive_ide import pane_lease
 
         self.store, self.calls, self.steers, self.bound = _Store(), [], [], 0
@@ -200,6 +200,9 @@ class Pane(Frame):
         monkeypatch.setattr(Frame, "pane_is_caller", lambda self, pane: verdict)
         monkeypatch.setattr(Frame, "_pane_has_micro", lambda self, pane: True)
         monkeypatch.setattr(Frame, "_plan_viewer_is_stale", lambda self, pane: stale)
+        monkeypatch.setattr(
+            Frame, "_plan_viewer_launched_on", lambda self, pane, path: holds
+        )
         monkeypatch.setattr(Frame, "safe_working_dir", lambda self, record: "/tmp")
         monkeypatch.setattr(Frame, "_environment", lambda self, record, role, **kw: [])
         monkeypatch.setattr(Frame, "_plan_command", lambda self, record, line=None: ":")

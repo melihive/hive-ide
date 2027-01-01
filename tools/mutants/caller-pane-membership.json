@@ -1,0 +1,184 @@
+{
+  "gate": "tests/test_caller_pane_membership.py tests/test_plan_pane_reporting.py",
+  "note": "Phase 105: which pane the caller is in, and honest reporting of a plan-pane refresh.",
+  "retired": [
+    {
+      "name": "a-flag-can-be-mistaken-for-the-file",
+      "reason": "The guard it pinned is gone. No input reaches it that the comparisons answer wrongly: an argument that really did name the plan file would be that file, so the guard could only turn a correct match into a miss. Proved unobservable by this mutant surviving a gate that calls _same_file directly. 2027-01-01."
+    },
+    {
+      "name": "the-editor-name-can-match-the-plan",
+      "reason": "Superseded by every-argument-is-a-candidate-file: the scan over argv[1:] is gone, and only the last operand is read. 2027-01-01."
+    },
+    {
+      "name": "membership-answers-the-wrong-way-round",
+      "reason": "caller_panes and its `pane_id in panes` are gone; _caller_pane_reading decides per row, and the direction is pinned by being-in-one-pane-rules-out-another plus the exclusion mutants. 2027-01-01."
+    },
+    {
+      "name": "an-empty-membership-overrules-the-deferral",
+      "reason": "Replaced by an-unreadable-reading-is-handed-on-anyway, which pins the same property on the reshaped reading (listed-and-walked, rather than an empty set). 2027-01-01."
+    },
+    {
+      "name": "an-unreadable-process-table-is-an-empty-answer",
+      "reason": "Replaced by an-unreadable-process-table-looks-like-a-dead-server, which distinguishes the two failure causes the reshaped reading separates. 2027-01-01."
+    },
+    {
+      "name": "the-kernel-does-not-get-the-last-word",
+      "reason": "Replaced by the-unreadable-probe-refuses-the-pane-again: the kernel now decides the branch outright, so the old anchor no longer exists. 2027-01-01."
+    },
+    {
+      "name": "an-unconfirmed-claim-is-good-enough",
+      "reason": "caller_in_pane is no longer called from that branch; the equivalent property is pinned by a-popup-on-a-server-that-will-not-list-keeps-its-verdict. 2027-01-01."
+    },
+    {
+      "name": "the-symlinked-spelling-is-not-matched",
+      "reason": "Kept as live coverage: the resolve comparison moved into the cwd-aware form and is pinned by a-relative-operand-is-resolved-in-the-callers-directory and the symlink test. 2027-01-01."
+    },
+    {
+      "name": "an-unknown-file-is-reported-as-a-mismatch",
+      "reason": "Replaced by an-unverified-file-is-reported-as-verified, which pins the None case on the reworded say. 2027-01-01."
+    }
+  ],
+  "mutants": [
+    {
+      "name": "panes-that-will-not-list-are-walked-anyway",
+      "file": "hive_ide/frame.py",
+      "old": "        if listing.returncode != 0:\n            return None, False, False",
+      "new": "        if listing.returncode != 0:\n            return None, True, True",
+      "why": "Nothing was read, so the caller must not be told the readings happened."
+    },
+    {
+      "name": "an-unreadable-process-table-looks-like-a-dead-server",
+      "file": "hive_ide/frame.py",
+      "old": "        ancestry = self.caller_ancestry()\n        if ancestry is None:\n            return None, True, False",
+      "new": "        ancestry = self.caller_ancestry()\n        if ancestry is None:\n            return None, False, False",
+      "why": "The panes DID list, so the server is alive and a pane can be replaced; conflating that with a dead server is what let a job on pipes inside a pane get a False about it."
+    },
+    {
+      "name": "a-dead-pane-is-evidence",
+      "file": "hive_ide/frame.py",
+      "old": "            if dead != \"0\":\n                continue",
+      "new": "            if False:\n                continue",
+      "why": "A pane kept by remain-on-exit reports a tty the kernel may have re-issued, so a caller holding it now would be placed in a pane it was never in."
+    },
+    {
+      "name": "an-exclusion-needs-no-complete-descriptor-scan",
+      "file": "hive_ide/frame.py",
+      "old": "        if elsewhere and target_readable and descriptors_complete:",
+      "new": "        if elsewhere and target_readable:",
+      "why": "On macOS the scan is bounded, so this pane's terminal held above the bound reads as not held - and the exclusion licenses respawning it."
+    },
+    {
+      "name": "an-exclusion-needs-no-reading-of-the-target",
+      "file": "hive_ide/frame.py",
+      "old": "        if elsewhere and target_readable and descriptors_complete:\n            return False, True, True",
+      "new": "        if elsewhere and descriptors_complete:\n            return False, True, True",
+      "why": "A target whose row was missing or malformed was never examined, so nothing is known about it."
+    },
+    {
+      "name": "a-positive-match-also-waits-for-completeness",
+      "file": "hive_ide/frame.py",
+      "old": "            if row_id == pane_id:\n                if in_this_row:\n                    return True, True, True",
+      "new": "            if row_id == pane_id:\n                if in_this_row and descriptors_complete:\n                    return True, True, True",
+      "why": "One reading hitting is enough for a positive answer; making it wait for completeness would defer on macOS for a pane the caller provably IS in."
+    },
+    {
+      "name": "the-pane-process-is-not-consulted",
+      "file": "hive_ide/frame.py",
+      "old": "                (pane_pid.isdigit() and int(pane_pid) in pids)",
+      "new": "                (False and pane_pid.isdigit() and int(pane_pid) in pids)",
+      "why": "A pane's own process among the caller's ancestors is the plainest membership evidence there is."
+    },
+    {
+      "name": "our-own-descriptors-are-not-consulted",
+      "file": "hive_ide/frame.py",
+      "old": "                or (pane_ttys and (held & pane_ttys))",
+      "new": "                or (False and pane_ttys and (held & pane_ttys))",
+      "why": "A detached child keeps the pane's pty on its own descriptors while losing the pane from its ancestry."
+    },
+    {
+      "name": "the-controlling-terminal-is-not-consulted",
+      "file": "hive_ide/frame.py",
+      "old": "                or (pane_ttys and (nearest & pane_ttys))",
+      "new": "                or (False and pane_ttys and (nearest & pane_ttys))",
+      "why": "A caller attached to a pane's terminal is in it - the third reading caller_in_pane already accepts."
+    },
+    {
+      "name": "a-malformed-row-is-unpacked-anyway",
+      "file": "hive_ide/frame.py",
+      "old": "            if len(fields) != 4:\n                continue\n            row_id, dead, pane_pid, pane_tty = (field.strip() for field in fields)",
+      "new": "            row_id, dead, pane_pid, pane_tty = (field.strip() for field in fields)",
+      "why": "A short row would raise out of a read-only reader and cost the caller its verdict."
+    },
+    {
+      "name": "the-unreadable-probe-refuses-the-pane-again",
+      "file": "hive_ide/frame.py",
+      "old": "            if listed and not walked:\n                return None\n            return False",
+      "new": "            return False",
+      "why": "Finding 4 plus review: a job on pipes inside the pane whose ancestry walk failed got the firm False that licenses respawning its own pane."
+    },
+    {
+      "name": "an-unreadable-reading-is-handed-on-anyway",
+      "file": "hive_ide/frame.py",
+      "old": "            if listed and walked:\n                # Read, and matched nothing. That is the shape `caller_in_no_pane`",
+      "new": "            if True:\n                # Read, and matched nothing. That is the shape `caller_in_no_pane`",
+      "why": "caller_in_no_pane takes its own listing and its own ps; a transient failure here followed by a success there can reach the environment vote and answer True."
+    },
+    {
+      "name": "a-refused-refresh-is-dropped-again",
+      "file": "hive_ide/cli.py",
+      "old": "        if not refreshed:\n            return dict(record, pane_refresh_refused=True)",
+      "new": "        if False:\n            return dict(record, pane_refresh_refused=True)",
+      "why": "Finding 2: a link whose pane still shows the old plan was reported as a plain success."
+    },
+    {
+      "name": "two-editors-in-a-pane-are-guessed-between",
+      "file": "hive_ide/frame.py",
+      "old": "        if len(viewers) != 1:\n            return None",
+      "new": "        if not viewers:\n            return None",
+      "why": "A suspended viewer and a foreground one can sit in the same pane on different files, and this traversal cannot tell which is in front."
+    },
+    {
+      "name": "an-unreadable-viewer-is-a-mismatch",
+      "file": "hive_ide/frame.py",
+      "old": "        argv = self._process_argv(viewers[0])\n        if argv is None:\n            return None",
+      "new": "        argv = self._process_argv(viewers[0])\n        if argv is None:\n            return False",
+      "why": "Unknown is not a mismatch: it would send the operator to rebuild a pane when nothing was read at all."
+    },
+    {
+      "name": "every-argument-is-a-candidate-file",
+      "file": "hive_ide/frame.py",
+      "old": "        operand = argv[-1] if len(argv) > 1 else None",
+      "new": "        operand = next((a for a in argv[1:] if a), None)",
+      "why": "`-readonly true` has an option value that is a perfectly good relative filename; the file is the last operand, where _plan_command puts it."
+    },
+    {
+      "name": "a-relative-operand-is-resolved-in-the-callers-directory",
+      "file": "hive_ide/frame.py",
+      "old": "        candidate = Path(argument)\n        if not candidate.is_absolute():\n            if cwd is None:\n                return False\n            candidate = cwd / candidate",
+      "new": "        candidate = Path(argument)",
+      "why": "`hive-ide plan` runs from anywhere, so resolving the operand against the caller's cwd reports both wrong matches and wrong mismatches."
+    },
+    {
+      "name": "a-symlink-loop-aborts-the-command",
+      "file": "hive_ide/frame.py",
+      "old": "        except (OSError, RuntimeError):\n            return False",
+      "new": "        except OSError:\n            return False",
+      "why": "Path.resolve raises RuntimeError on a loop, which would take down a whole `plan` command for a plan that is perfectly fine."
+    },
+    {
+      "name": "an-unverified-file-is-reported-as-verified",
+      "file": "hive_ide/frame.py",
+      "old": "        if launched_on is None:",
+      "new": "        if False:",
+      "why": "The say is the only field the ordinary CLI prints, and on macOS every steer lands here; the verified wording would claim a file nothing read."
+    },
+    {
+      "name": "the-say-claims-the-screen-not-the-launch",
+      "file": "hive_ide/frame.py",
+      "old": "        steered = (\n            f\"Steered the plan pane's open viewer, started on {path} (readonly).\"\n        )",
+      "new": "        steered = (\n            f\"Steered the plan pane's open viewer to {path} (readonly).\"\n        )",
+      "why": "An editor can open a second file without its argv changing, so the report may claim only the launch."
+    }
+  ]
+}

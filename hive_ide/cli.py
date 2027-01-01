@@ -946,7 +946,20 @@ def cmd_plan_set(args: argparse.Namespace) -> dict[str, Any]:
     if deferred is not None:
         return dict(record, pane_refresh_deferred=deferred)
     if record["plan"]["path"] != previous_path:
-        Frame(store, socket=_socket(store, args.tmux_socket), config_file=_config_file(args)).refresh_plan_pane(record)
+        # The refusal is part of the answer. `refresh_plan_pane` returns False
+        # when there is no plan pane to refresh, when the caller's own location
+        # could not be settled, or when the respawn itself failed - and dropping
+        # it reported a link whose pane still shows the old plan as a plain
+        # success. `relink` is the caller that made this visible: it sets the
+        # link, gets a clean record back, and tells the user the pane is on the
+        # new plan while the pane says "No plan linked".
+        refreshed = Frame(
+            store,
+            socket=_socket(store, args.tmux_socket),
+            config_file=_config_file(args),
+        ).refresh_plan_pane(record)
+        if not refreshed:
+            return dict(record, pane_refresh_refused=True)
     return record
 
 
